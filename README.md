@@ -95,9 +95,11 @@ app.serveStatic('/assets', 'public');
 app.serveStatic('/upload', 'D:/data/upload', cacheSeconds: 3600);
 ```
 
-- 仅响应 `GET`/`HEAD`，目录自动补 `index.html`
-- 自动带 `ETag`、`Last-Modified`、`Cache-Control`，命中缓存返回 `304`
-- `..`、编码穿越、绝对路径等越界访问返回 `403`
+- 仅响应 `GET`/`HEAD`，目录不提供索引（`/assets/` 本身返回 404）
+- 自动带 `ETag`、`Last-Modified`、`Cache-Control`、`Accept-Ranges: bytes`，命中缓存返回 `304`
+- 支持单段 `Range` 请求：`bytes=0-499`、`bytes=500-`、`bytes=-200`，返回 `206` + `Content-Range`
+- `Range` 越界返回 `416` + `Content-Range: bytes */总长`；`If-Range` 与当前 `ETag` 不符时回落成 `200` 完整内容
+- 文件按流式读出，不会整读进内存；`..`、编码穿越、绝对路径等越界访问返回 `403`
 
 ### 3. 全局异常处理
 
@@ -112,6 +114,18 @@ app.onException((HttpRequest req, HttpResponse res, dynamic error, StackTrace st
 ```
 
 传入 `null` 可恢复默认处理器。
+
+框架自身产生的语义错误不会再走 `500`：
+
+| 场景 | 状态码 | 说明 |
+|---|---|---|
+| 路径不存在 | `404` | 交给 `handlers[404]` |
+| 路径存在但方法不支持 | `405` | 带 `Allow: POST` 这样的允许方法列表 |
+| 并发已满且排队超时 | `503` | 带 `Retry-After: 1`，是可重试信号 |
+| 处理超时（`Router.timeout`） | `504` | |
+| 未捕获异常 | `500` | 走全局异常处理器 |
+
+连接池容量由 `server.maxConcurrentConnections` 控制，排队时长由 `server.connectionTimeout`（秒）控制。
 
 ### 4. 中间件与写前处理器
 
@@ -151,14 +165,15 @@ class AuthMiddleware extends MiddlewareAdapter {
 
 ### 5. 验证
 
-仓库带两份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+仓库带三份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
-dart test/extension_verify.dart   # CORS / 静态资源 / 异常 / 压缩 / 耗时头
+dart test/extension_verify.dart   # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
 dart test/middleware_verify.dart  # 限流 429 与短路语义
+dart test/overload_verify.dart    # 并发打满连接池 -> 503 + Retry-After
 ```
 
-单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可。
+单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`。
 
 ## 文档
 

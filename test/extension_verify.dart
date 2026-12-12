@@ -55,12 +55,31 @@ void staticPathRules() {
   check('resource relative', resource.relativePath('/assets/a/b.css') == 'a/b.css');
   check('resource resolve', resource.resolve('/assets/20180902193200.jpg') != null);
   check('resource resolve escape', resource.resolve('/assets/../../Q.dart/pubspec.yaml') == null);
+
+  // Range 头解析
+  RangeResult head = StaticResourceHelper.resolveRange('bytes=0-9', 100);
+  check('range head', head.requested && head.satisfiable && head.start == 0 && head.end == 9 && head.length == 10);
+  RangeResult tail = StaticResourceHelper.resolveRange('bytes=90-', 100);
+  check('range open end', tail.satisfiable && tail.start == 90 && tail.end == 99);
+  RangeResult suffix = StaticResourceHelper.resolveRange('bytes=-5', 100);
+  check('range suffix', suffix.satisfiable && suffix.start == 95 && suffix.end == 99);
+  RangeResult clamped = StaticResourceHelper.resolveRange('bytes=90-500', 100);
+  check('range clamp', clamped.satisfiable && clamped.end == 99);
+  RangeResult overflow = StaticResourceHelper.resolveRange('bytes=200-300', 100);
+  check('range unsatisfiable', overflow.requested && !overflow.satisfiable);
+  RangeResult multi = StaticResourceHelper.resolveRange('bytes=0-1,5-9', 100);
+  check('range multi takes first', multi.satisfiable && multi.end == 1);
+  RangeResult badUnit = StaticResourceHelper.resolveRange('items=0-9', 100);
+  check('range unknown unit ignored', !badUnit.requested);
+  check('range content range text', head.contentRange(100) == 'bytes 0-9/100', head.contentRange(100));
 }
 
 Future<void> serverPipeline() async {
   Directory assets = Directory('${Directory.current.path}/.tmp_static_check');
   if (!assets.existsSync()) assets.createSync(recursive: true);
   File('${assets.path}/hello.txt').writeAsStringSync('hello static');
+  String rangeContent = List.filled(100, 'a').join();
+  File('${assets.path}/range.bin').writeAsStringSync(rangeContent);
 
   Application app = Application()
     ..args(['--application.environment=dev', '--application.resourceDir=/example/resources/']);
@@ -74,6 +93,9 @@ Future<void> serverPipeline() async {
   });
   app.get('/boom', (Context context, [HttpRequest req, HttpResponse res]) async {
     throw Exception('boom');
+  });
+  app.post('/only-post', (Context context, [HttpRequest req, HttpResponse res]) async {
+    return 'created';
   });
   app.listen(PORT);
   check('server running', await _waitRunning(), Application.getApplicationContext().currentStage);
@@ -124,7 +146,51 @@ Future<void> serverPipeline() async {
   check('static HEAD empty body', headBody.isEmpty, headBody);
   check('static HEAD content length', headRes.headers.contentLength == 'hello static'.length, headRes.headers.contentLength);
 
-  // 6. 未匹配路由 404，仍带跨域头
+  // 6. Range 分段下载
+  HttpClientResponse fullRes = await (await client.getUrl(uri('/assets/range.bin'))).close();
+  await fullRes.drain();
+  check('static accept-ranges', fullRes.headers.value('accept-ranges') == 'bytes', fullRes.headers.value('accept-ranges'));
+
+  HttpClientRequest rangeReq = await client.getUrl(uri('/assets/range.bin'));
+  rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=10-19');
+  HttpClientResponse rangeRes = await rangeReq.close();
+  String rangeBody = await utf8.decoder.bind(rangeRes).join();
+  check('range 206', rangeRes.statusCode == HttpStatus.partialContent, rangeRes.statusCode);
+  check('range content-range', rangeRes.headers.value('content-range') == 'bytes 10-19/100', rangeRes.headers.value('content-range'));
+  check('range content-length', rangeRes.headers.contentLength == 10, rangeRes.headers.contentLength);
+  check('range body', rangeBody.length == 10 && rangeBody == rangeContent.substring(10, 20), rangeBody);
+
+  HttpClientRequest suffixReq = await client.getUrl(uri('/assets/range.bin'));
+  suffixReq.headers.set(HttpHeaders.rangeHeader, 'bytes=-5');
+  HttpClientResponse suffixRes = await suffixReq.close();
+  String suffixBody = await utf8.decoder.bind(suffixRes).join();
+  check('range suffix 206', suffixRes.statusCode == HttpStatus.partialContent, suffixRes.statusCode);
+  check('range suffix content-range', suffixRes.headers.value('content-range') == 'bytes 95-99/100', suffixRes.headers.value('content-range'));
+
+  HttpClientRequest overflowReq = await client.getUrl(uri('/assets/range.bin'));
+  overflowReq.headers.set(HttpHeaders.rangeHeader, 'bytes=500-600');
+  HttpClientResponse overflowRes = await overflowReq.close();
+  await overflowRes.drain();
+  check('range 416', overflowRes.statusCode == HttpStatus.requestedRangeNotSatisfiable, overflowRes.statusCode);
+  check('range 416 content-range', overflowRes.headers.value('content-range') == 'bytes */100', overflowRes.headers.value('content-range'));
+
+  // If-Range 与当前 ETag 不一致时必须回完整内容
+  HttpClientRequest staleRange = await client.getUrl(uri('/assets/range.bin'));
+  staleRange.headers.set(HttpHeaders.rangeHeader, 'bytes=0-9');
+  staleRange.headers.set('if-range', '"stale-etag"');
+  HttpClientResponse staleRangeRes = await staleRange.close();
+  String staleRangeBody = await utf8.decoder.bind(staleRangeRes).join();
+  check('if-range mismatch falls back 200', staleRangeRes.statusCode == HttpStatus.ok, staleRangeRes.statusCode);
+  check('if-range mismatch full body', staleRangeBody.length == 100, staleRangeBody.length);
+
+  // 7. 方法不支持 -> 405 + Allow
+  HttpClientResponse notAllowed = await (await client.getUrl(uri('/only-post'))).close();
+  String notAllowedBody = await utf8.decoder.bind(notAllowed).join();
+  check('405 status', notAllowed.statusCode == HttpStatus.methodNotAllowed, notAllowed.statusCode);
+  check('405 allow header', (notAllowed.headers.value('allow') ?? '').contains('POST'), notAllowed.headers.value('allow'));
+  check('405 json body', notAllowedBody.contains('Method Not Allowed'), notAllowedBody);
+
+  // 8. 未匹配路由 404，仍带跨域头
   HttpClientRequest missing = await client.getUrl(uri('/nope'));
   missing.headers.set(CorsHeaders.ORIGIN, 'https://a.example.com');
   HttpClientResponse missingRes = await missing.close();
@@ -132,7 +198,7 @@ Future<void> serverPipeline() async {
   check('404 status', missingRes.statusCode == HttpStatus.notFound, missingRes.statusCode);
   check('404 keeps cors', missingRes.headers.value(CorsHeaders.ALLOW_ORIGIN) == '*', missingRes.headers.value(CorsHeaders.ALLOW_ORIGIN));
 
-  // 7. 自定义异常处理器
+  // 9. 自定义异常处理器
   app.onException((HttpRequest request, HttpResponse response, dynamic error, StackTrace stackTrace) async {
     response.statusCode = HttpStatus.badGateway;
     response.write('custom handler');
@@ -142,7 +208,7 @@ Future<void> serverPipeline() async {
   check('custom handler status', customRes.statusCode == HttpStatus.badGateway, customRes.statusCode);
   check('custom handler body', customBody == 'custom handler', customBody);
 
-  // 8. 响应压缩（写前处理器）
+  // 10. 响应压缩（写前处理器）
   client.autoUncompress = false;
   HttpClientRequest gzipReq = await client.getUrl(uri('/big'));
   gzipReq.headers.set(HttpHeaders.acceptEncodingHeader, 'gzip');
@@ -164,7 +230,7 @@ Future<void> serverPipeline() async {
   check('no gzip without accept-encoding', !rawResponse.toLowerCase().contains('content-encoding: gzip'), rawResponse.split('\r\n').first);
   check('response-time without client', rawResponse.toLowerCase().contains('x-response-time:'), rawResponse.split('\r\n').first);
 
-  // 9. 响应耗时头（写前处理器）
+  // 11. 响应耗时头（写前处理器）
   check('response-time header', RegExp(r'^\d+ms$').hasMatch(gzipRes.headers.value('X-Response-Time') ?? ''), gzipRes.headers.value('X-Response-Time'));
 
   client.close(force: true);

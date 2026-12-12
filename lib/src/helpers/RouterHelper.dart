@@ -177,6 +177,34 @@ class RouterHelper {
     }
   }
 
+  /**
+   * 收集同一路径上已注册的其它请求方法，用于 `405 Method Not Allowed` 的 `Allow` 头。
+   *
+   * 只有在路由未命中（方法不匹配）时才会走这里，所以用线性扫描即可，
+   * 不必再维护一份额外的「路径 -> 方法集合」索引。
+   */
+  static Future<List<String>> allowedMethods(HttpRequest req, List<Router> routers) async {
+    Set<String> methods = Set<String>();
+    if (req == null || routers == null || routers.isEmpty) {
+      return List<String>();
+    }
+    for (Router router in routers) {
+      try {
+        if (await router.matchPath(req.uri.path)) {
+          methods.add(router.methodName.toUpperCase());
+        }
+      } catch (e) {
+        // 单条路由匹配失败不影响其它路由
+      }
+    }
+    // HEAD 可以由 GET 语义覆盖，回给客户端更符合预期
+    if (methods.contains('GET')) {
+      methods.add('HEAD');
+    }
+    List<String> result = methods.toList()..sort();
+    return result;
+  }
+
   // 正则表达式缓存
   static Map<String, RegExp> _pathRegexCache = {};
   static Map<String, List<String>> _pathParametersCache = {};

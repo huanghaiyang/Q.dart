@@ -1,0 +1,8 @@
+# 过载校验专用配置：把并发压到 1、排队超时 1 秒，用来验证「池耗尽 -> 503」语义。
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 1<int>
+  maxConcurrentConnections: 1<int>
+
+https:
+  enabled: false

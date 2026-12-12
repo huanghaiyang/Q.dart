@@ -1,0 +1,17 @@
+# dev 环境：同样压到 1 并发，避免环境切换后失效
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false
+
+https:
+  enabled: false
+
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 1<int>
+  maxConcurrentConnections: 1<int>

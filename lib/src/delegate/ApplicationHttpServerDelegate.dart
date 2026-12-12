@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:Q/src/Application.dart';
@@ -14,6 +15,7 @@ import 'package:Q/src/configure/ServerConfigure.dart';
 import 'package:Q/src/delegate/AbstractDelegate.dart';
 import 'package:Q/src/delegate/ApplicationLifecycleDelegate.dart';
 import 'package:Q/src/delegate/HttpRequestLifecycleDelegate.dart';
+import 'package:Q/src/exception/ConnectionPoolTimeoutException.dart';
 import 'package:Q/src/exception/RouterNotFoundException.dart';
 import 'package:Q/src/handler/ErrorHandler.dart';
 import 'package:Q/src/handler/StaticResourceHandler.dart';
@@ -126,8 +128,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
 
   @override
   dynamic close() {
-    // 关闭路由连接池
-    _routerConnectionPool.close();
+    // 关闭路由连接池（从未 listen 过时连接池还不存在）
+    if (_routerConnectionPool != null) {
+      _routerConnectionPool.close();
+    }
     // 关闭服务器（未 listen 或已关闭时 server 为 null）
     if (this.server == null) {
       return null;
@@ -261,10 +265,42 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       // 处理路由请求
       await this.handleRouter(router, context, req);
     } else {
-      // TODO throw router not found exception
-      await this.application.handlers[HttpStatus.notFound].handle(context);
+      // 路径存在但方法不支持时返回 405，并给出 Allow 头；路径也不存在才是 404
+      List<String> allowedMethods = await RouterHelper.allowedMethods(req, this.application.routers);
+      if (allowedMethods.isNotEmpty && allowedMethods.indexOf(req.method.toUpperCase()) == -1) {
+        await this._writeErrorResponse(
+            context,
+            HttpStatus.methodNotAllowed,
+            'Method Not Allowed',
+            headers: {'Allow': allowedMethods.join(', ')});
+      } else {
+        await this.application.handlers[HttpStatus.notFound].handle(context);
+      }
     }
     return context;
+  }
+
+  /// 直接把一个错误写进响应（用于框架层面的语义错误，例如 405 / 503）。
+  Future<dynamic> _writeErrorResponse(Context context, int status, String message,
+      {Map<String, String> headers}) async {
+    HttpResponse res = context?.response?.res;
+    if (res == null) return null;
+    if (context.response.committed) return res;
+    try {
+      res.statusCode = status;
+      res.headers.contentType = ContentType.json;
+      if (headers != null) {
+        headers.forEach((String name, String value) {
+          res.headers.set(name, value);
+        });
+      }
+      res.write(jsonEncode({'status': status, 'error': message}));
+      context.response.committed = true;
+    } catch (e) {
+      // 响应可能已写出头部，此时只能放弃
+      print('Error writing $status response: $e');
+    }
+    return res;
   }
 
   // 路由处理，响应请求
@@ -288,23 +324,19 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     } on SocketException catch (e, s) {
       print('Router handling SocketException: $e');
       print('Stack trace: $s');
-      // 处理网络异常
-      try {
-        context.response.res.statusCode = HttpStatus.serviceUnavailable;
-        await context.response.res.flush();
-      } catch (flushError) {
-        print('Error flushing response: $flushError');
-      }
+      // 客户端断开或被对端重置：明确返回 503，而不是让连接悬空
+      await this._writeErrorResponse(context, HttpStatus.serviceUnavailable, 'Service Unavailable');
+    } on ConnectionPoolTimeoutException catch (e, s) {
+      // 并发已满且排队超时：是可重试的容量问题，必须是 503
+      print('Router handling ConnectionPoolTimeoutException: $e');
+      print('Stack trace: $s');
+      await this._writeErrorResponse(
+          context, HttpStatus.serviceUnavailable, 'Service Unavailable', headers: {'Retry-After': '1'});
     } on TimeoutException catch (e, s) {
       print('Router handling TimeoutException: $e');
       print('Stack trace: $s');
       // 处理超时异常
-      try {
-        context.response.res.statusCode = HttpStatus.gatewayTimeout;
-        await context.response.res.flush();
-      } catch (flushError) {
-        print('Error flushing response: $flushError');
-      }
+      await this._writeErrorResponse(context, HttpStatus.gatewayTimeout, 'Gateway Timeout');
     } catch (e, s) {
       // 交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
       await ErrorHandler.instance().handle(req, context.response.res, e, s);

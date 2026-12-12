@@ -1,6 +1,16 @@
 ## 1.1.0
 
-- 新增配置驱动的 CORS：`allowedOrigins`/`allowedHeaders`/`allowedMethods`/`allowedCredentials`/`maxAge` 真正生效，支持 `*` 通配与正则来源匹配
+- 静态资源支持 `Range`：单段 `bytes=a-b` / `a-` / `-n`，返回 `206` + `Content-Range`，越界 `416`，`If-Range` 不符时回落 `200`；统一输出 `Accept-Ranges: bytes`
+- 新增 `StaticResourceHelper.resolveRange` / `ifRangeMatches` 与 `RangeResult`
+- 修复连接池超时被当成 `500`：新增 `ConnectionPoolTimeoutException`，服务器映射为 `503` + `Retry-After`
+- 修复连接池释放时把连接直接交接给等待者却仍递减占用计数的问题（`inUseConnections` 会越用越小，最终突破并发上限）
+- 修复连接池用「排队超时」判断连接寿命，导致空闲连接被周期性误判失效
+- 修复连接池等待超时的定时器未取消，留下悬挂 `Timer`
+- 修复 `close()` 在从未 `listen` 时访问空连接池
+- 路由未命中时区分 `404` 与 `405`：同路径存在其它方法则返回 `405` + `Allow`，并补 `RouterHelper.allowedMethods`
+- `handleRouter` 的 `SocketException` / `TimeoutException` 统一改走 JSON 错误响应（`503` / `504`），不再只改状态码
+- 新增 `test/connection_pool_test.dart`、`test/overload_verify.dart` 与 `test/example/overload_resources` 配置
+- 配置驱动的 CORS：`allowedOrigins`/`allowedHeaders`/`allowedMethods`/`allowedCredentials`/`maxAge` 真正生效，支持 `*` 通配与正则来源匹配
 - 新增 `CorsInterceptor` 预检应答（`204` + `Access-Control-Allow-*`），来源不被允许时返回 `403`
 - 新增静态资源服务：`Application.serveStatic(urlPrefix, dir, {cacheSeconds})`，支持 `ETag`/`Last-Modified`/`304`/`HEAD`、MIME 识别与目录越界拦截
 - 新增全局异常处理：`Application.onException(callback)`，默认输出 `500` + JSON 兜底，并触发 `ERROR` 事件
