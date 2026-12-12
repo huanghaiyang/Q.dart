@@ -66,6 +66,12 @@ Future<void> serverPipeline() async {
     ..args(['--application.environment=dev', '--application.resourceDir=/example/resources/']);
   await app.init();
   app.serveStatic('/assets', assets.path, cacheSeconds: 60);
+  // 写前处理器：压缩 + 响应耗时
+  app.addResponseProcessor(CompressionMiddleware(minSize: 64));
+  app.addResponseProcessor(ResponseTimeMiddleware());
+  app.get('/big', (Context context, [HttpRequest req, HttpResponse res]) async {
+    return List.filled(2048, 'x').join();
+  });
   app.get('/boom', (Context context, [HttpRequest req, HttpResponse res]) async {
     throw Exception('boom');
   });
@@ -135,6 +141,31 @@ Future<void> serverPipeline() async {
   String customBody = await utf8.decoder.bind(customRes).join();
   check('custom handler status', customRes.statusCode == HttpStatus.badGateway, customRes.statusCode);
   check('custom handler body', customBody == 'custom handler', customBody);
+
+  // 8. 响应压缩（写前处理器）
+  client.autoUncompress = false;
+  HttpClientRequest gzipReq = await client.getUrl(uri('/big'));
+  gzipReq.headers.set(HttpHeaders.acceptEncodingHeader, 'gzip');
+  HttpClientResponse gzipRes = await gzipReq.close();
+  List<int> gzipBytes = await gzipRes.fold<List<int>>(<int>[], (previous, chunk) => previous..addAll(chunk));
+  String gzipBody = utf8.decode(GZipCodec().decode(gzipBytes));
+  check('gzip content-encoding', gzipRes.headers.value('content-encoding') == 'gzip', gzipRes.headers.value('content-encoding'));
+  check('gzip body restored', gzipBody.contains('xxxx') && gzipBody.length >= 2048, gzipBody.length);
+  check('gzip content-length', gzipRes.headers.contentLength == gzipBytes.length, gzipRes.headers.contentLength);
+  check('gzip vary', (gzipRes.headers.value('vary') ?? '').contains('Accept-Encoding'), gzipRes.headers.value('vary'));
+
+  // 不带 Accept-Encoding 时不压缩（用裸 socket 控制请求头，dart:io 客户端会自动加 accept-encoding）
+  Socket rawSocket = await Socket.connect('127.0.0.1', PORT);
+  rawSocket.write('GET /big HTTP/1.1\r\nHost: 127.0.0.1:$PORT\r\nX-Response-Time-Probe: 1\r\nConnection: close\r\n\r\n');
+  await rawSocket.flush();
+  List<int> rawBytes = await rawSocket.fold<List<int>>(<int>[], (previous, chunk) => previous..addAll(chunk));
+  String rawResponse = utf8.decode(rawBytes, allowMalformed: true);
+  rawSocket.destroy();
+  check('no gzip without accept-encoding', !rawResponse.toLowerCase().contains('content-encoding: gzip'), rawResponse.split('\r\n').first);
+  check('response-time without client', rawResponse.toLowerCase().contains('x-response-time:'), rawResponse.split('\r\n').first);
+
+  // 9. 响应耗时头（写前处理器）
+  check('response-time header', RegExp(r'^\d+ms$').hasMatch(gzipRes.headers.value('X-Response-Time') ?? ''), gzipRes.headers.value('X-Response-Time'));
 
   client.close(force: true);
   await app.close();

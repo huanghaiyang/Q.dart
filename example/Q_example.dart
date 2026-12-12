@@ -11,11 +11,11 @@ import 'package:Q/src/Redirect.dart';
 import 'package:Q/src/Method.dart';
 import 'package:Q/src/annotation/PathVariable.dart';
 import 'package:Q/src/annotation/RequestParam.dart';
+import 'package:Q/src/i18n/annotations/Locale.dart';
 
 // 自定义中间件
-class LoggerMiddleware implements Middleware {
-  @override
-  MiddlewareType type = MiddlewareType.AFTER;
+class LoggerMiddleware extends MiddlewareAdapter {
+  LoggerMiddleware() : super(type: MiddlewareType.AFTER, name: 'logger', priority: 10);
 
   @override
   Future<Context> handle(Context context, Function onFinished, Function onError) async {
@@ -187,6 +187,11 @@ void start(List<String> arguments) async {
 
   // 注册中间件
   app.use(LoggerMiddleware());
+
+  // 写前响应处理器：压缩 + 响应耗时 + 访问日志
+  app.addResponseProcessor(CompressionMiddleware(minSize: 1024));
+  app.addResponseProcessor(ResponseTimeMiddleware());
+  app.addResponseProcessor(RequestLogMiddleware());
 
   // 静态资源服务：URL 前缀 -> 磁盘目录，可指定缓存时间（秒）
   String resourceDir = '${Directory.current.path}/example/resources';
@@ -561,11 +566,11 @@ void start(List<String> arguments) async {
 
   // Request注解示例
   app.get("/request-example", (Context context, 
-      [HttpRequest req, HttpResponse res, @Request() Request request]) async {
+      [HttpRequest req, HttpResponse res]) async {
     return {
-      'method': request.method,
-      'path': request.path,
-      'hasRequest': request != null
+      'method': req.method,
+      'path': req.uri.path,
+      'hasRequest': context.request != null
     };
   });
 

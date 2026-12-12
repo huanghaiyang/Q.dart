@@ -21,7 +21,14 @@ class OKHandler implements HandlerAdapter {
     httpResponse.headers.contentType = context?.router?.produceType != null
         ? context.router.produceType
         : applicationContext?.configuration?.httpResponseConfigure?.defaultProducedType ?? ContentType.json;
-    httpResponse.write(context.response.responseEntry.convertedResult);
+    dynamic body = context.response.responseEntry?.convertedResult;
+    // 压缩等响应处理器会把结果转成字节流
+    if (body is List<int>) {
+      httpResponse.add(body);
+    } else if (body != null) {
+      httpResponse.write(body);
+    }
+    context.response.committed = true;
     return context;
   }
 }

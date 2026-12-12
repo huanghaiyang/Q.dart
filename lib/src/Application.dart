@@ -55,6 +55,11 @@ abstract class Application extends CloseableAware
   // 静态资源映射
   List<StaticResource> get staticResources;
 
+  // 响应处理器（压缩、响应头、访问日志等写前处理）
+  List<ResponseProcessor> get responseProcessors;
+
+  void addResponseProcessor(ResponseProcessor processor);
+
   // 注册静态资源映射：把 url 前缀映射到本地目录
   void serveStatic(String pattern, String directory, {int cacheSeconds = 0});
 
@@ -102,6 +107,9 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   // 静态资源映射（在 init 之前注册也能保留）
   List<StaticResource> staticResources_ = List();
 
+  // 响应处理器（在 init 之前注册也能保留）
+  List<ResponseProcessor> responseProcessors_ = List();
+
   // 请求解析器
   Map<ResolverType, AbstractResolver> resolvers_;
 
@@ -140,15 +148,17 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   @override
   Future<void> init() async {
-    // 保存现有的监听器
+    // 保存现有的监听器（init 可能被多次调用，注册过的监听器不能丢）
     List<AbstractListener> existingListeners = pendingListeners ?? [];
-    
+    // 中间件同理：init 之前 use() 的中间件要保留
+    List<Middleware> existingMiddleWares = this.middleWares_ ?? [];
+
     this.middleWares_ = List();
     this.routers_ = List();
     this.handlers_ = Map();
     this.converters_ = Map();
     this.resolvers_ = Map();
-    this.pendingListeners = [];
+    this.pendingListeners = existingListeners;
 
     applicationInitializer_ = ApplicationInitializer(this);
     applicationLifecycleDelegate = ApplicationLifecycleDelegate(this);
@@ -162,8 +172,13 @@ class _Application implements Application, MiddlewareAware<Middleware> {
     for (AbstractListener listener in existingListeners) {
       applicationLifecycleListener.addListener(listener);
     }
-    // 清空临时监听器列表
-    pendingListeners.clear();
+
+    // 恢复 init 之前注册的中间件
+    for (Middleware middleware in existingMiddleWares) {
+      if (!this.middleWares_.contains(middleware)) {
+        this.middleWares_.add(middleware);
+      }
+    }
     
     httpRequestLifecycleDelegate = HttpRequestLifecycleDelegate(this);
     httpRequestContextDelegate = HttpRequestContextDelegate(this);
@@ -344,6 +359,21 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   // 注册全局异常处理器
   @override
   void onException(ExceptionHandlerCallback callback) => ErrorHandler.instance().register(callback);
+
+  @override
+  List<ResponseProcessor> get responseProcessors {
+    return this.responseProcessors_;
+  }
+
+  @override
+  void addResponseProcessor(ResponseProcessor processor) {
+    if (processor == null) {
+      return;
+    }
+    this.responseProcessors_.removeWhere((ResponseProcessor item) => item.name == processor.name);
+    this.responseProcessors_.add(processor);
+    this.responseProcessors_.sort((ResponseProcessor a, ResponseProcessor b) => b.order.compareTo(a.order));
+  }
 
   @override
   Map<ContentType, AbstractHttpMessageConverter> get converters {
@@ -530,16 +560,19 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   @override
   void addListener(AbstractListener listener) {
-    if (listener != null) {
-      if (applicationLifecycleListener != null) {
-        applicationLifecycleListener.addListener(listener);
-      } else {
-        // 暂时存储监听器，在init()方法调用时添加
-        if (pendingListeners == null) {
-          pendingListeners = [];
-        }
-        pendingListeners.add(listener);
-      }
+    if (listener == null) {
+      return;
+    }
+    // 始终登记到 pendingListeners：init() 会重建 lifecycleListener，
+    // 只往旧实例里加会导致监听器在重新 init 后丢失。
+    if (pendingListeners == null) {
+      pendingListeners = [];
+    }
+    if (!pendingListeners.contains(listener)) {
+      pendingListeners.add(listener);
+    }
+    if (applicationLifecycleListener != null) {
+      applicationLifecycleListener.addListener(listener);
     }
   }
 

@@ -1,80 +1,105 @@
 import 'dart:io';
-import 'package:Q/src/Context.dart';
-import 'package:Q/src/Middleware.dart';
 
-/// 请求日志中间件
-/// 用于记录请求的详细信息，包括请求方法、路径、状态码、响应时间等
-class RequestLogMiddleware implements Middleware {
+import 'package:Q/src/Context.dart';
+import 'package:Q/src/ResponseProcessor.dart';
+
+/// 访问日志处理器。
+///
+/// 在响应写出前记录方法、路径、状态码、耗时、来源 IP、UA，
+/// 以及可选的请求体 / 响应体（截断到 [maxLogLength]）。
+/// 之所以是 [ResponseProcessor]：状态码和响应体在响应写出后已无法读取。
+///
+/// ```dart
+/// app.addResponseProcessor(RequestLogMiddleware());
+/// ```
+class RequestLogMiddleware implements ResponseProcessor {
   @override
-  MiddlewareType type = MiddlewareType.AFTER;
+  String get name => 'request_log';
+
+  /// 数值越小越靠后执行：日志要看到其他处理器的最终结果
   @override
-  int priority = 50;
-  @override
-  String name = 'request_log';
-  @override
-  String group = 'logging';
+  int get order => -100;
 
   /// 是否记录请求体
   final bool logRequestBody;
-  
+
   /// 是否记录响应体
   final bool logResponseBody;
-  
+
   /// 最大日志长度
   final int maxLogLength;
 
-  /// 构造函数
-  /// [logRequestBody] 是否记录请求体，默认为false
-  /// [logResponseBody] 是否记录响应体，默认为false
-  /// [maxLogLength] 最大日志长度，默认为1000
+  /// 自定义输出，默认 print
+  final void Function(String message) logger;
+
   RequestLogMiddleware({
     this.logRequestBody = false,
     this.logResponseBody = false,
     this.maxLogLength = 1000,
+    this.logger,
   });
 
   @override
-  Future<Context> handle(Context context, Function onFinished, Function onError) async {
-    // 记录开始时间
-    DateTime startTime = DateTime.now();
-    
-    // 继续处理请求
-    Context result = await onFinished();
-    
-    // 计算响应时间
-    Duration responseTime = DateTime.now().difference(startTime);
-    
-    // 构建日志消息
-    StringBuffer logBuffer = StringBuffer();
-    logBuffer.write('[${DateTime.now().toIso8601String()}] ');
-    logBuffer.write('${result.request.req.method} ');
-    logBuffer.write('${result.request.req.uri.path} ');
-    logBuffer.write('${result.response.status} ');
-    logBuffer.write('${responseTime.inMilliseconds}ms ');
-    logBuffer.write('${result.request.req.connectionInfo.remoteAddress.address} ');
-    logBuffer.write('${result.request.req.headers.value('User-Agent') ?? '-'}');
-    
-    // 记录请求体
-    if (logRequestBody && result.request.data != null) {
-      String requestBody = result.request.data.toString();
-      if (requestBody.length > maxLogLength) {
-        requestBody = requestBody.substring(0, maxLogLength) + '...';
-      }
-      logBuffer.write('\nRequest Body: $requestBody');
+  Future<void> process(Context context) async {
+    HttpRequest req = context.request.req;
+    StringBuffer buffer = StringBuffer();
+    buffer.write('[${DateTime.now().toIso8601String()}] ');
+    buffer.write('${req.method} ');
+    buffer.write('${req.uri.path} ');
+    buffer.write('${context.response.status} ');
+    DateTime startAt = _startAt(context);
+    if (startAt != null) {
+      buffer.write('${DateTime.now().difference(startAt).inMilliseconds}ms ');
     }
-    
-    // 记录响应体
-    if (logResponseBody && result.response.body != null) {
-      String responseBody = result.response.body.toString();
-      if (responseBody.length > maxLogLength) {
-        responseBody = responseBody.substring(0, maxLogLength) + '...';
-      }
-      logBuffer.write('\nResponse Body: $responseBody');
+    buffer.write('${_remoteAddress(req)} ');
+
+    dynamic body = context.response.body;
+    if (body != null) {
+      int length = body is List<int> ? body.length : body.toString().length;
+      buffer.write('${length}B ');
     }
-    
-    // 输出日志
-    print(logBuffer.toString());
-    
-    return result;
+    buffer.write(req.headers.value('User-Agent') ?? '-');
+
+    if (logRequestBody && context.request.data != null) {
+      buffer.write('\nRequest Body: ${_truncate(context.request.data.toString())}');
+    }
+    if (logResponseBody && body != null) {
+      String text = body is List<int> ? '<binary ${body.length} bytes>' : body.toString();
+      buffer.write('\nResponse Body: ${_truncate(text)}');
+    }
+
+    String message = buffer.toString();
+    if (logger != null) {
+      logger(message);
+    } else {
+      print(message);
+    }
+  }
+
+  DateTime _startAt(Context context) {
+    dynamic attribute = context.getAttribute(REQUEST_START_AT);
+    if (attribute == null) {
+      return null;
+    }
+    dynamic value = attribute.value;
+    return value is DateTime ? value : null;
+  }
+
+  String _remoteAddress(HttpRequest req) {
+    try {
+      return req.connectionInfo?.remoteAddress?.address ?? '-';
+    } catch (e) {
+      return '-';
+    }
+  }
+
+  String _truncate(String text) {
+    if (text == null) {
+      return '';
+    }
+    if (text.length <= maxLogLength) {
+      return text;
+    }
+    return '${text.substring(0, maxLogLength)}...';
   }
 }

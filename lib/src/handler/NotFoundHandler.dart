@@ -17,6 +17,7 @@ class NotFoundHandler implements HandlerAdapter {
     context.response.status = HttpStatus.notFound;
     HttpResponse httpResponse = context.response.res;
     httpResponse.statusCode = context.response.status;
+    context.response.committed = true;
     await httpResponse.close();
     return context;
   }

@@ -7,6 +7,7 @@ import 'package:Q/src/Context.dart';
 import 'package:Q/src/Middleware.dart';
 import 'package:Q/src/Redirect.dart';
 import 'package:Q/src/ResponseEntry.dart';
+import 'package:Q/src/ResponseProcessor.dart';
 import 'package:Q/src/Router.dart';
 import 'package:Q/src/aware/ApplicationHttpServerAware.dart';
 import 'package:Q/src/configure/ServerConfigure.dart';
@@ -127,7 +128,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
   dynamic close() {
     // 关闭路由连接池
     _routerConnectionPool.close();
-    // 关闭服务器
+    // 关闭服务器（未 listen 或已关闭时 server 为 null）
+    if (this.server == null) {
+      return null;
+    }
     return this.server.close();
   }
 
@@ -136,7 +140,8 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     if (this.application.applicationContext.currentStage == ApplicationStage.RUNNING) {
       HttpResponse res = req.response;
       HttpRequestInterceptorState interceptorState = HttpRequestInterceptorState();
-      
+      Context context;
+
       try {
         // 处理拦截
         bool suspend = await this.application.httpRequestInterceptorChain.applyPreHandle(req, res, interceptorState);
@@ -144,15 +149,18 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         // 如果返回true，则继续处理请求
         if (suspend) {
           // 创建请求上下文
-          Context context = await this.application.createContext(req, res, interceptorState: interceptorState);
+          context = await this.application.createContext(req, res, interceptorState: interceptorState);
+          context.setAttribute(REQUEST_START_AT, DateTime.now());
           // 前置中间件处理
           await this.handleWithMiddleware(
               context,
               MiddlewareType.BEFORE,
               this.application.getDelegate(HttpRequestLifecycleDelegate).onMiddleware,
               this.application.getDelegate(HttpRequestLifecycleDelegate).onMiddlewareError);
-          // 匹配路由并处理请求
-          await this.applyRouter(context, req);
+          // 匹配路由并处理请求（被中间件短路时跳过路由）
+          if (!context.response.committed) {
+            await this.applyRouter(context, req);
+          }
           // 后置中间件处理
           await this.handleWithMiddleware(
               context,
@@ -175,6 +183,7 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       } catch (e, s) {
         // 统一交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
         await ErrorHandler.instance().handle(req, res, e, s);
+        context?.response?.committed = true;
         try {
           this.application.trigger(ApplicationListenerType.ERROR, [e, s]);
         } catch (triggerError) {
@@ -196,6 +205,15 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
 
   // response中间件
   Future<Context> handleWithMiddleware(Context context, MiddlewareType type, Function onFinished, Function onError) async {
+    // 中间件按 `onFinished()` / `onError(e, s)` 无参风格调用，这里做一次适配
+    Function finish = () async {
+      if (onFinished == null) return context;
+      return await Function.apply(onFinished, [context]);
+    };
+    Function fail = (dynamic error, [StackTrace stackTrace]) async {
+      if (onError == null) return context;
+      return await Function.apply(onError, [context, error], {#stackTrace: stackTrace});
+    };
     // 按优先级排序，值越大优先级越高
     List<Middleware> sortedMiddlewares = this.application.middleWares
         .where((Middleware middleware) => middleware.type == type)
@@ -204,18 +222,16 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     
     for (Middleware middleware in sortedMiddlewares) {
       try {
-        await middleware.handle(context, onFinished, onError);
+        await middleware.handle(context, finish, fail);
       } catch (e, stackTrace) {
         print('Middleware error (${middleware.name ?? middleware.runtimeType}): $e');
         print('Stack trace: $stackTrace');
         
         // 调用错误处理函数
-        if (onError != null) {
-          try {
-            await onError(e, stackTrace, context);
-          } catch (errorHandlingError) {
-            print('Error handling error: $errorHandlingError');
-          }
+        try {
+          await fail(e, stackTrace);
+        } catch (errorHandlingError) {
+          print('Error handling error: $errorHandlingError');
         }
         
         // 可以选择是否继续执行其他中间件
@@ -292,6 +308,7 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     } catch (e, s) {
       // 交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
       await ErrorHandler.instance().handle(req, context.response.res, e, s);
+      context.response.committed = true;
       try {
         this.application.trigger(ApplicationListenerType.ERROR, [e, s]);
       } catch (triggerError) {
@@ -342,7 +359,27 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     // 转换后的而结果，类型为String
     dynamic convertedResult = await router.convert(responseEntry);
     responseEntry.convertedResult = convertedResult;
+    // 写出前执行响应处理器（压缩、加响应头、访问日志等）
+    await this._applyResponseProcessors(context);
     router.state.stage = RouterStage.AFTER_CONVERT_RESULT;
+  }
+
+  Future _applyResponseProcessors(Context context) async {
+    List<ResponseProcessor> processors = this.application.responseProcessors;
+    if (processors == null || processors.isEmpty) {
+      return;
+    }
+    for (ResponseProcessor processor in processors) {
+      if (context.response.committed) {
+        break;
+      }
+      try {
+        await processor.process(context);
+      } catch (e, s) {
+        print('Response processor error (${processor.name}): $e');
+        print('Stack trace: $s');
+      }
+    }
   }
 
   Future _applyRedirect(Router router, Context context, Redirect redirect, HttpRequest req) async {

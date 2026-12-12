@@ -4,7 +4,7 @@ class TestHelper {
   /// 初始化测试应用
   static Future<Application> initTestApplication() async {
     Application application = Application();
-    // 设置命令行参数
+    // 设置命令行参数；resourceDir 以 / 开头时按「项目根目录 + 该路径」解析
     application.args(['--application.environment=dev', '--application.resourceDir=/test/example/resources']);
     // 初始化应用
     await application.init();

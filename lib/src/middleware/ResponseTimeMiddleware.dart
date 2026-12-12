@@ -1,42 +1,45 @@
-import 'dart:io';
 import 'package:Q/src/Context.dart';
-import 'package:Q/src/Middleware.dart';
+import 'package:Q/src/ResponseProcessor.dart';
 
-/// 响应时间中间件
-/// 用于计算请求的响应时间，并将其添加到响应头中
-class ResponseTimeMiddleware implements Middleware {
+/// 响应耗时处理器。
+///
+/// 读取服务器在请求开始时写入的时间戳（[REQUEST_START_AT]），
+/// 在响应写出前把耗时写进响应头。属于写前处理，无法用 AFTER 中间件实现。
+///
+/// ```dart
+/// app.addResponseProcessor(ResponseTimeMiddleware());
+/// ```
+class ResponseTimeMiddleware implements ResponseProcessor {
   @override
-  MiddlewareType type = MiddlewareType.AFTER;
+  String get name => 'response_time';
+
   @override
-  int priority = 60;
-  @override
-  String name = 'response_time';
-  @override
-  String group = 'performance';
+  int get order => 100;
 
   /// 响应头名称
   final String headerName;
 
-  /// 构造函数
-  /// [headerName] 响应头名称，默认为 'X-Response-Time'
-  ResponseTimeMiddleware({
-    this.headerName = 'X-Response-Time',
-  });
+  ResponseTimeMiddleware({this.headerName = 'X-Response-Time'});
 
   @override
-  Future<Context> handle(Context context, Function onFinished, Function onError) async {
-    // 记录开始时间
-    DateTime startTime = DateTime.now();
-    
-    // 继续处理请求
-    Context result = await onFinished();
-    
-    // 计算响应时间
-    Duration responseTime = DateTime.now().difference(startTime);
-    
-    // 将响应时间添加到响应头
-    result.response.headers.add(headerName, '${responseTime.inMilliseconds}ms');
-    
-    return result;
+  Future<void> process(Context context) async {
+    if (context.response.headers == null || context.response.headers.value(headerName) != null) {
+      return;
+    }
+    DateTime startAt = _startAt(context);
+    if (startAt == null) {
+      return;
+    }
+    Duration cost = DateTime.now().difference(startAt);
+    context.response.headers.set(headerName, '${cost.inMilliseconds}ms');
+  }
+
+  DateTime _startAt(Context context) {
+    dynamic attribute = context.getAttribute(REQUEST_START_AT);
+    if (attribute == null) {
+      return null;
+    }
+    dynamic value = attribute.value;
+    return value is DateTime ? value : null;
   }
 }

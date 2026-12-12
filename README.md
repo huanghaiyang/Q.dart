@@ -113,13 +113,52 @@ app.onException((HttpRequest req, HttpResponse res, dynamic error, StackTrace st
 
 传入 `null` 可恢复默认处理器。
 
-### 4. 验证
+### 4. 中间件与写前处理器
 
-仓库自带一份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+中间件（`Middleware`）分 BEFORE / AFTER 两段，AFTER 执行时响应已经写出 socket，
+所以“压缩、加响应头、访问日志”这类必须在 flush 前完成的事，需要用写前处理器：
+
+```dart
+// 短路型中间件：超限直接 429，且不进入路由
+app.use(RateLimitMiddleware(maxRequests: 100, windowSeconds: 60));
+
+// 写前处理器：按 order 从大到小执行
+app.addResponseProcessor(CompressionMiddleware(minSize: 1024)); // gzip/deflate + Vary
+app.addResponseProcessor(ResponseTimeMiddleware());             // X-Response-Time
+app.addResponseProcessor(RequestLogMiddleware());               // 访问日志
+```
+
+自定义中间件推荐继承 `MiddlewareAdapter`，只需实现 `handle`：
+
+```dart
+class AuthMiddleware extends MiddlewareAdapter {
+  AuthMiddleware() : super(type: MiddlewareType.BEFORE, name: 'auth', priority: 90);
+
+  @override
+  Future<Context> handle(Context context, Function onFinished, Function onError) async {
+    if (context.request.req.headers.value('Authorization') == null) {
+      context.response.status = 401;
+      context.response.committed = true; // 告诉框架：响应已定，跳过路由
+      return context;
+    }
+    return await onFinished();
+  }
+}
+```
+
+`Response` 现在暴露 `body` / `headers` / `statusCode` / `committed`，
+写前处理器可以直接读写；`committed = true` 会让服务器跳过路由匹配与后续处理器。
+
+### 5. 验证
+
+仓库带两份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
-dart test/extension_verify.dart
+dart test/extension_verify.dart   # CORS / 静态资源 / 异常 / 压缩 / 耗时头
+dart test/middleware_verify.dart  # 限流 429 与短路语义
 ```
+
+单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可。
 
 ## 文档
 

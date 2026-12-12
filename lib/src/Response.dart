@@ -21,6 +21,26 @@ abstract class Response extends StatusAware with ContextAware<Context> {
 
   ResponseEntry get responseEntry;
 
+  /// 待写出的响应体（等同于 responseEntry.convertedResult）。
+  /// 在 write 之前设置，可被 ResponseProcessor 观察到。
+  dynamic get body;
+
+  set body(dynamic body);
+
+  /// 响应头，直连底层 HttpResponse.headers
+  HttpHeaders get headers;
+
+  /// status 的别名，与 HttpResponse.statusCode 语义保持一致
+  int get statusCode;
+
+  set statusCode(int statusCode);
+
+  /// 响应是否已被写出。
+  /// 一旦为 true，后续的响应处理器/路由不会再接管该请求。
+  bool get committed;
+
+  set committed(bool committed);
+
   factory Response([HttpResponse res, Request request, Context context, ResponseEntry responseEntry]) =>
       _Response(res, request, context, responseEntry);
 }
@@ -38,7 +58,49 @@ class _Response implements Response {
 
   ResponseEntry responseEntry_;
 
+  bool _committed = false;
+
   _Response([this.res_, this.request_, this.context_, this.responseEntry_]);
+
+  ResponseEntry _ensureResponseEntry() {
+    this.responseEntry_ = this.responseEntry_ ?? ResponseEntry();
+    return this.responseEntry_;
+  }
+
+  @override
+  dynamic get body {
+    return this.responseEntry_?.convertedResult;
+  }
+
+  @override
+  set body(dynamic body) {
+    this._ensureResponseEntry().convertedResult = body;
+  }
+
+  @override
+  HttpHeaders get headers {
+    return this.res_?.headers;
+  }
+
+  @override
+  int get statusCode {
+    return this.status;
+  }
+
+  @override
+  set statusCode(int statusCode) {
+    this.status = statusCode;
+  }
+
+  @override
+  bool get committed {
+    return this._committed;
+  }
+
+  @override
+  set committed(bool committed) {
+    this._committed = committed;
+  }
 
   @override
   ResponseEntry get responseEntry {

@@ -8,6 +8,7 @@ import 'package:Q/src/configure/DatabaseConfigure.dart';
 import 'package:Q/src/configure/CacheConfigure.dart';
 import 'package:Q/src/configure/SecurityConfigure.dart';
 import 'package:Q/src/configure/ServerConfigure.dart';
+import 'package:Q/src/configure/HttpsConfigure.dart';
 
 // 应用程序配置
 abstract class Configuration {
@@ -28,6 +29,8 @@ abstract class Configuration {
   SecurityConfigure get securityConfigure;
 
   ServerConfigure get serverConfigure;
+
+  HttpsConfigure get httpsConfigure;
 
   Future<dynamic> init(ApplicationConfiguration applicationConfiguration);
 
@@ -54,6 +57,8 @@ class _Configuration implements Configuration {
   SecurityConfigure _securityConfigure = SecurityConfigure();
 
   ServerConfigure _serverConfigure = ServerConfigure();
+
+  HttpsConfigure _httpsConfigure = HttpsConfigure();
 
   @override
   MultipartConfigure get multipartConfigure {
@@ -101,6 +106,11 @@ class _Configuration implements Configuration {
   }
 
   @override
+  HttpsConfigure get httpsConfigure {
+    return this._httpsConfigure;
+  }
+
+  @override
   Future<dynamic> init(ApplicationConfiguration applicationConfiguration) async {
     await Future.wait([
       _multipartConfigure.init(applicationConfiguration),
@@ -112,6 +122,7 @@ class _Configuration implements Configuration {
       _cacheConfigure.init(applicationConfiguration),
       _securityConfigure.init(applicationConfiguration),
       _serverConfigure.init(applicationConfiguration),
+      _httpsConfigure.init(applicationConfiguration),
     ]);
   }
 }
