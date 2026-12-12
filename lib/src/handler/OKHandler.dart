@@ -21,8 +21,6 @@ class OKHandler implements HandlerAdapter {
     httpResponse.headers.contentType = context?.router?.produceType != null
         ? context.router.produceType
         : applicationContext?.configuration?.httpResponseConfigure?.defaultProducedType ?? ContentType.json;
-    httpResponse.headers.add('Access-Control-Allow-Origin', '*');
-    httpResponse.headers.add('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
     httpResponse.write(context.response.responseEntry.convertedResult);
     return context;
   }

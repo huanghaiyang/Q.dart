@@ -52,6 +52,15 @@ abstract class Application extends CloseableAware
 
   set httpRequestInterceptorChain(HttpRequestInterceptorChain httpRequestInterceptorChain);
 
+  // 静态资源映射
+  List<StaticResource> get staticResources;
+
+  // 注册静态资源映射：把 url 前缀映射到本地目录
+  void serveStatic(String pattern, String directory, {int cacheSeconds = 0});
+
+  // 注册全局异常处理器
+  void onException(ExceptionHandlerCallback callback);
+
   dynamic getDelegate(Type delegateType);
 
   void init();
@@ -89,6 +98,9 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   // 资源
   List<Resource> resources_;
+
+  // 静态资源映射（在 init 之前注册也能保留）
+  List<StaticResource> staticResources_ = List();
 
   // 请求解析器
   Map<ResolverType, AbstractResolver> resolvers_;
@@ -317,6 +329,21 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   List<Resource> get resources {
     return this.resources_;
   }
+
+  @override
+  List<StaticResource> get staticResources {
+    return this.staticResources_;
+  }
+
+  // 注册静态资源映射
+  @override
+  void serveStatic(String pattern, String directory, {int cacheSeconds = 0}) {
+    this.staticResources_.add(StaticResource(pattern, directory, cacheSeconds: cacheSeconds));
+  }
+
+  // 注册全局异常处理器
+  @override
+  void onException(ExceptionHandlerCallback callback) => ErrorHandler.instance().register(callback);
 
   @override
   Map<ContentType, AbstractHttpMessageConverter> get converters {

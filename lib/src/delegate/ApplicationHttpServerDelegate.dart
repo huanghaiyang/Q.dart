@@ -13,6 +13,9 @@ import 'package:Q/src/configure/ServerConfigure.dart';
 import 'package:Q/src/delegate/AbstractDelegate.dart';
 import 'package:Q/src/delegate/ApplicationLifecycleDelegate.dart';
 import 'package:Q/src/delegate/HttpRequestLifecycleDelegate.dart';
+import 'package:Q/src/exception/RouterNotFoundException.dart';
+import 'package:Q/src/handler/ErrorHandler.dart';
+import 'package:Q/src/handler/StaticResourceHandler.dart';
 import 'package:Q/src/helpers/ApplicationHelper.dart';
 import 'package:Q/src/helpers/AsyncHelper.dart';
 import 'package:Q/src/helpers/ResponseHelper.dart';
@@ -20,6 +23,7 @@ import 'package:Q/src/helpers/RouterHelper.dart';
 import 'package:Q/src/utils/connectionpool/RouterConnectionPool.dart';
 import 'package:Q/src/utils/connectionpool/ConnectionPool.dart';
 import 'package:Q/src/interceptor/HttpRequestInterceptorState.dart';
+import 'package:Q/src/listener/ApplicationListenerType.dart';
 import 'package:Q/src/request/RequestTimeout.dart';
 import 'package:Q/src/request/RouterStage.dart';
 
@@ -169,30 +173,12 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
           print('Error flushing response: $flushError');
         }
       } catch (e, s) {
-        print('Request handling error: $e');
-        print('Stack trace: $s');
-        // 处理其他错误
+        // 统一交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
+        await ErrorHandler.instance().handle(req, res, e, s);
         try {
-          // 尝试使用已有的上下文或创建新的上下文
-          Context errorContext;
-          try {
-            errorContext = await this.application.createContext(req, res);
-            await this.application.handlers[HttpStatus.internalServerError].handle(errorContext);
-          } catch (contextError) {
-            print('Error creating context: $contextError');
-            // 如果创建上下文失败，直接设置状态码
-            res.statusCode = HttpStatus.internalServerError;
-            await res.flush();
-          }
-        } catch (errorHandlingError) {
-          print('Error handling error: $errorHandlingError');
-          // 如果错误处理也失败，确保响应被正确关闭
-          try {
-            res.statusCode = HttpStatus.internalServerError;
-            await res.flush();
-          } catch (flushError) {
-            print('Error flushing response: $flushError');
-          }
+          this.application.trigger(ApplicationListenerType.ERROR, [e, s]);
+        } catch (triggerError) {
+          print('Error triggering ERROR listener: $triggerError');
         }
       } finally {
         // 确保响应被正确释放
@@ -241,8 +227,17 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
 
   // 匹配路由，并处理请求
   Future<Context> applyRouter(Context context, HttpRequest req) async {
-    // 匹配路由
-    Router router = await RouterHelper.matchRouter(req, this.application.routers);
+    // 静态资源优先于路由匹配，命中后直接完成响应
+    if (await StaticResourceHandler.handle(req, this.application.staticResources)) {
+      return context;
+    }
+    // 匹配路由；未命中时交给 404 处理器，而不是当成服务端异常
+    Router router;
+    try {
+      router = await RouterHelper.matchRouter(req, this.application.routers);
+    } on RouterNotFoundException {
+      router = null;
+    }
     if (router != null) {
       // 设置当前请求上下文的路由
       context.setRouter(router);
@@ -295,20 +290,12 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         print('Error flushing response: $flushError');
       }
     } catch (e, s) {
-      print('Router handling error: $e');
-      print('Stack trace: $s');
-      // 处理其他错误
+      // 交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
+      await ErrorHandler.instance().handle(req, context.response.res, e, s);
       try {
-        await this.application.handlers[HttpStatus.internalServerError].handle(context);
-      } catch (errorHandlingError) {
-        print('Error handling error: $errorHandlingError');
-        // 如果错误处理也失败，确保响应被正确关闭
-        try {
-          context.response.res.statusCode = HttpStatus.internalServerError;
-          await context.response.res.flush();
-        } catch (flushError) {
-          print('Error flushing response: $flushError');
-        }
+        this.application.trigger(ApplicationListenerType.ERROR, [e, s]);
+      } catch (triggerError) {
+        print('Error triggering ERROR listener: $triggerError');
       }
     } finally {
       // 释放连接

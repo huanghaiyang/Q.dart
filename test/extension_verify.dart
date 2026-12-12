@@ -1,0 +1,156 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:Q/Q.dart';
+
+int _failed = 0;
+
+const int PORT = 18099;
+
+void check(String name, bool ok, [dynamic detail]) {
+  print('${ok ? "PASS" : "FAIL"}  $name${detail == null ? "" : "  -> $detail"}');
+  if (!ok) _failed++;
+}
+
+Future<void> main(List<String> arguments) async {
+  corsRules();
+  staticPathRules();
+  await serverPipeline();
+  print(_failed == 0 ? '\nALL PASSED' : '\n$_failed CHECK(S) FAILED');
+  exit(_failed == 0 ? 0 : 1);
+}
+
+void corsRules() {
+  CorsConfigure cors = CorsConfigure(allowedOrigins: ['https://*.example.com'], allowedMethods: ['GET', 'POST'], maxAge: 600);
+  check('cors wildcard origin allowed', cors.isOriginAllowed('https://api.example.com'));
+  check('cors wildcard origin rejected', !cors.isOriginAllowed('https://example.org'));
+  check('cors echo origin', cors.resolveOrigin('https://api.example.com') == 'https://api.example.com');
+  check('cors preflight headers', cors.preflightHeaders(requestOrigin: 'https://api.example.com').containsKey(CorsHeaders.ALLOW_METHODS));
+  check('cors max age', cors.preflightHeaders(requestOrigin: 'https://api.example.com')[CorsHeaders.MAX_AGE] == '600');
+
+  CorsConfigure credentials = CorsConfigure(allowedOrigins: [], allowedCredentials: ['true']);
+  check('cors credentials echo', credentials.resolveOrigin('http://localhost:3000') == 'http://localhost:3000');
+  check('cors credentials header', credentials.responseHeaders('http://localhost:3000')[CorsHeaders.ALLOW_CREDENTIALS] == 'true');
+  check('cors credentials vary', credentials.responseHeaders('http://localhost:3000')[CorsHeaders.VARY] == 'Origin');
+
+  CorsConfigure open = CorsConfigure(allowedOrigins: []);
+  check('cors default wildcard', open.resolveOrigin('http://any.host') == '*');
+  check('cors default methods', open.allowedMethodsValue.contains('PATCH'));
+  check('cors denied origin', CorsConfigure(allowedOrigins: ['https://a.com']).responseHeaders('https://b.com').isEmpty);
+}
+
+void staticPathRules() {
+  check('pattern normalize', StaticResourceHelper.normalizePattern('/assets/**') == '/assets');
+  check('pattern normalize slash', StaticResourceHelper.normalizePattern('assets/') == '/assets');
+  check('sanitize simple', StaticResourceHelper.sanitize('/css/app.css') == 'css/app.css');
+  check('sanitize traversal', StaticResourceHelper.sanitize('/a/../../etc/passwd') == '');
+  check('sanitize encoded traversal', StaticResourceHelper.sanitize('/%2e%2e%2fsecret') == '');
+  check('sanitize backslash', StaticResourceHelper.sanitize('/a\\b.css') == '');
+  check('mime js', StaticResourceHelper.contentTypeOf('app.js').mimeType == 'application/javascript');
+  check('mime unknown', StaticResourceHelper.contentTypeOf('app.unknown').mimeType == 'application/octet-stream');
+
+  StaticResource resource = StaticResource('/assets', './test/example');
+  check('resource matches', resource.matches('/assets/a.css'));
+  check('resource not matches', !resource.matches('/assetsx/a.css'));
+  check('resource relative', resource.relativePath('/assets/a/b.css') == 'a/b.css');
+  check('resource resolve', resource.resolve('/assets/20180902193200.jpg') != null);
+  check('resource resolve escape', resource.resolve('/assets/../../Q.dart/pubspec.yaml') == null);
+}
+
+Future<void> serverPipeline() async {
+  Directory assets = Directory('${Directory.current.path}/.tmp_static_check');
+  if (!assets.existsSync()) assets.createSync(recursive: true);
+  File('${assets.path}/hello.txt').writeAsStringSync('hello static');
+
+  Application app = Application()
+    ..args(['--application.environment=dev', '--application.resourceDir=/example/resources/']);
+  await app.init();
+  app.serveStatic('/assets', assets.path, cacheSeconds: 60);
+  app.get('/boom', (Context context, [HttpRequest req, HttpResponse res]) async {
+    throw Exception('boom');
+  });
+  app.listen(PORT);
+  check('server running', await _waitRunning(), Application.getApplicationContext().currentStage);
+
+  HttpClient client = HttpClient();
+  Uri uri(String path) => Uri.parse('http://127.0.0.1:$PORT$path');
+
+  // 1. 跨域预检
+  HttpClientRequest preflight = await client.openUrl('OPTIONS', uri('/boom'));
+  preflight.headers.set(CorsHeaders.ORIGIN, 'https://a.example.com');
+  preflight.headers.set(CorsHeaders.REQUEST_METHOD, 'POST');
+  HttpClientResponse preflightRes = await preflight.close();
+  check('preflight status 204', preflightRes.statusCode == HttpStatus.noContent, preflightRes.statusCode);
+  check('preflight allow-origin', preflightRes.headers.value(CorsHeaders.ALLOW_ORIGIN) == '*', preflightRes.headers.value(CorsHeaders.ALLOW_ORIGIN));
+  check('preflight allow-methods', (preflightRes.headers.value(CorsHeaders.ALLOW_METHODS) ?? '').contains('POST'));
+  await preflightRes.drain();
+
+  // 2. 业务异常 -> 全局异常处理器（默认 500 + JSON，且保留跨域头）
+  HttpClientRequest boom = await client.getUrl(uri('/boom'));
+  boom.headers.set(CorsHeaders.ORIGIN, 'https://a.example.com');
+  HttpClientResponse boomRes = await boom.close();
+  String boomBody = await utf8.decoder.bind(boomRes).join();
+  check('exception 500', boomRes.statusCode == HttpStatus.internalServerError, boomRes.statusCode);
+  check('exception json', boomRes.headers.contentType?.mimeType == 'application/json', boomRes.headers.contentType);
+  check('exception no leak', !boomBody.contains('boom'), boomBody);
+  check('exception keeps cors', boomRes.headers.value(CorsHeaders.ALLOW_ORIGIN) == '*');
+
+  // 3. 静态资源
+  HttpClientResponse staticRes = await (await client.getUrl(uri('/assets/hello.txt'))).close();
+  String staticBody = await utf8.decoder.bind(staticRes).join();
+  check('static 200', staticRes.statusCode == HttpStatus.ok, staticRes.statusCode);
+  check('static body', staticBody == 'hello static', staticBody);
+  check('static content type', staticRes.headers.contentType?.mimeType == 'text/plain');
+  check('static cache control', (staticRes.headers.value('cache-control') ?? '').contains('max-age=60'));
+
+  // 4. 条件请求 304
+  String etag = staticRes.headers.value('etag');
+  HttpClientRequest conditional = await client.getUrl(uri('/assets/hello.txt'));
+  conditional.headers.set('if-none-match', etag);
+  HttpClientResponse conditionalRes = await conditional.close();
+  await conditionalRes.drain();
+  check('static 304', conditionalRes.statusCode == HttpStatus.notModified, conditionalRes.statusCode);
+
+  // 5. HEAD
+  HttpClientResponse headRes = await (await client.openUrl('HEAD', uri('/assets/hello.txt'))).close();
+  String headBody = await utf8.decoder.bind(headRes).join();
+  check('static HEAD 200', headRes.statusCode == HttpStatus.ok, headRes.statusCode);
+  check('static HEAD empty body', headBody.isEmpty, headBody);
+  check('static HEAD content length', headRes.headers.contentLength == 'hello static'.length, headRes.headers.contentLength);
+
+  // 6. 未匹配路由 404，仍带跨域头
+  HttpClientRequest missing = await client.getUrl(uri('/nope'));
+  missing.headers.set(CorsHeaders.ORIGIN, 'https://a.example.com');
+  HttpClientResponse missingRes = await missing.close();
+  await missingRes.drain();
+  check('404 status', missingRes.statusCode == HttpStatus.notFound, missingRes.statusCode);
+  check('404 keeps cors', missingRes.headers.value(CorsHeaders.ALLOW_ORIGIN) == '*', missingRes.headers.value(CorsHeaders.ALLOW_ORIGIN));
+
+  // 7. 自定义异常处理器
+  app.onException((HttpRequest request, HttpResponse response, dynamic error, StackTrace stackTrace) async {
+    response.statusCode = HttpStatus.badGateway;
+    response.write('custom handler');
+  });
+  HttpClientResponse customRes = await (await client.getUrl(uri('/boom'))).close();
+  String customBody = await utf8.decoder.bind(customRes).join();
+  check('custom handler status', customRes.statusCode == HttpStatus.badGateway, customRes.statusCode);
+  check('custom handler body', customBody == 'custom handler', customBody);
+
+  client.close(force: true);
+  await app.close();
+  if (assets.existsSync()) {
+    try {
+      assets.deleteSync(recursive: true);
+    } catch (e) {
+      print('cleanup skipped: $e');
+    }
+  }
+}
+
+Future<bool> _waitRunning() async {
+  for (int i = 0; i < 50; i++) {
+    if (Application.getApplicationContext().currentStage == ApplicationStage.RUNNING) return true;
+    await Future.delayed(Duration(milliseconds: 100));
+  }
+  return false;
+}

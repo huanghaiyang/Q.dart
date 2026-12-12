@@ -62,6 +62,65 @@ void main() {
 dart main.dart
 ```
 
+## 扩展能力
+
+### 1. 配置驱动的 CORS（含预检）
+
+跨域策略完全由 `configure.yml` 的 `application.configuration.request` 决定，不再硬编码 `*`：
+
+```yaml
+application:
+  configuration:
+    request:
+      allowedOrigins: ['*']                                   # 或 ['https://a.com', '^https://.*\.b\.com$']
+      allowedMethods: GET,POST,PUT,DELETE,OPTIONS
+      allowedHeaders: Content-Type,Authorization
+      allowedCredentials: ['true']                            # 非空即允许携带凭证
+      maxAge: 3600
+```
+
+- `allowedOrigins` 为空或含 `*`：放开所有来源，响应 `Access-Control-Allow-Origin: *`
+- 含具体来源：按精确匹配或 `^...$` 正则匹配，命中后回显请求方 Origin，并追加 `Vary: Origin`
+- 未命中的来源：普通请求不写 CORS 头，`OPTIONS` 预检直接返回 `403`
+- `OPTIONS` 预检由 `CorsInterceptor` 短路应答（`204` + `Access-Control-Allow-*`），不会进入路由
+
+### 2. 静态资源服务
+
+```dart
+Application app = Application();
+app.init();
+
+// URL 前缀 -> 磁盘目录，可选缓存时间（秒）
+app.serveStatic('/assets', 'public');
+app.serveStatic('/upload', 'D:/data/upload', cacheSeconds: 3600);
+```
+
+- 仅响应 `GET`/`HEAD`，目录自动补 `index.html`
+- 自动带 `ETag`、`Last-Modified`、`Cache-Control`，命中缓存返回 `304`
+- `..`、编码穿越、绝对路径等越界访问返回 `403`
+
+### 3. 全局异常处理
+
+框架默认把未捕获异常收敛为 `500` + `{"status":500,"error":"Internal Server Error"}`（不泄漏堆栈），并触发 `ApplicationListenerType.ERROR` 事件。需要自定义时：
+
+```dart
+app.onException((HttpRequest req, HttpResponse res, dynamic error, StackTrace stack) async {
+  res.statusCode = 502;
+  res.headers.contentType = ContentType.json;
+  res.write('{"status":502,"error":"Bad Gateway"}');
+});
+```
+
+传入 `null` 可恢复默认处理器。
+
+### 4. 验证
+
+仓库自带一份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+
+```bash
+dart test/extension_verify.dart
+```
+
 ## 文档
 
 详细的技术文档和使用指南已迁移到 [GitHub Pages](https://yourusername.github.io/Q.dart)。

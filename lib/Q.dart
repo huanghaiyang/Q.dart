@@ -45,6 +45,7 @@ export 'src/cache/SecureCacheWrapper.dart';
 export 'src/cache/TimeoutException.dart';
 export 'src/common/Common.dart';
 export 'src/configure/Configure.dart';
+export 'src/cors/CorsConfigure.dart';
 export 'src/configure/DatabaseConfigure.dart';
 export 'src/configure/CacheConfigure.dart';
 export 'src/converter/Converter.dart';

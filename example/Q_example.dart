@@ -188,6 +188,18 @@ void start(List<String> arguments) async {
   // 注册中间件
   app.use(LoggerMiddleware());
 
+  // 静态资源服务：URL 前缀 -> 磁盘目录，可指定缓存时间（秒）
+  String resourceDir = '${Directory.current.path}/example/resources';
+  app.serveStatic('/assets', resourceDir);
+  app.serveStatic('/public', resourceDir, cacheSeconds: 3600);
+
+  // 全局异常处理：不注册时默认返回 500 + JSON（不泄漏堆栈）
+  app.onException((HttpRequest req, HttpResponse res, dynamic error, StackTrace stack) async {
+    res.statusCode = HttpStatus.badGateway;
+    res.headers.contentType = ContentType.json;
+    res.write('{"status":502,"error":"Bad Gateway","path":"${req.uri.path}"}');
+  });
+
   // 创建 JWT 认证实例
   JwtAuthentication auth = JwtAuthentication(
     secretKey: 'your-secret-key',
@@ -690,6 +702,8 @@ void start(List<String> arguments) async {
   print('- POST /xml-request     - XML request example');
   print('- GET  /cors-example    - CORS example');
   print('- GET  /error-example   - Error handling example');
+  print('- GET  /assets/*        - Static resources (no cache)');
+  print('- GET  /public/*        - Static resources (cache 3600s)');
   print('- POST /redirect        - Redirect example');
   print('- POST /redirect_name   - Named redirect example');
   print('- POST /redirect_user   - Redirect with path variables example');
