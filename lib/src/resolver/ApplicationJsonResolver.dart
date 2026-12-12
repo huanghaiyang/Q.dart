@@ -25,6 +25,10 @@ class JsonResolver implements AbstractResolver {
   @override
   Future<Request> resolve(HttpRequest req) async {
     String jsonText = await RequestUtil.getRequestBodyString(req);
+    // 允许空请求体，按空对象处理
+    if (jsonText == null || jsonText.trim().isEmpty) {
+      jsonText = '{}';
+    }
     try {
       Map data = await jsonDecode(jsonText);
       Request request = Request(data: data);
