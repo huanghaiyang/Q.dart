@@ -12,6 +12,9 @@ abstract class ApplicationClosableDelegate extends CloseableAware with AbstractD
   factory ApplicationClosableDelegate.from(Application application) {
     return application.getDelegate(ApplicationClosableDelegate);
   }
+
+  @override
+  Future<dynamic> close({Duration drainTimeout});
 }
 
 class _ApplicationClosableDelegate implements ApplicationClosableDelegate {
@@ -20,9 +23,10 @@ class _ApplicationClosableDelegate implements ApplicationClosableDelegate {
   _ApplicationClosableDelegate(this.application);
 
   @override
-  Future<dynamic> close() async {
+  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) async {
     this.application.applicationContext.currentStage = ApplicationStage.STOPPING;
-    dynamic prevCloseableResult = await ApplicationHttpServerDelegate.from(application).close();
+    dynamic prevCloseableResult =
+        await ApplicationHttpServerDelegate.from(application).close(drainTimeout: drainTimeout);
     // 触发应用关闭事件
     this.application.trigger(ApplicationListenerType.CLOSE, [prevCloseableResult]);
     ApplicationLifecycleDelegate applicationLifecycleDelegate = ApplicationLifecycleDelegate.from(this.application);

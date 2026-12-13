@@ -28,6 +28,7 @@ import 'package:Q/src/utils/connectionpool/RouterConnectionPool.dart';
 import 'package:Q/src/utils/connectionpool/ConnectionPool.dart';
 import 'package:Q/src/interceptor/HttpRequestInterceptorState.dart';
 import 'package:Q/src/listener/ApplicationListenerType.dart';
+import 'package:Q/src/observability/MetricsCollector.dart';
 import 'package:Q/src/request/RequestTimeout.dart';
 import 'package:Q/src/request/RouterStage.dart';
 
@@ -38,7 +39,7 @@ abstract class ApplicationHttpServerDelegate extends ApplicationHttpServerAware 
     return application.getDelegate(ApplicationHttpServerDelegate);
   }
 
-  dynamic close();
+  Future<dynamic> close({Duration drainTimeout});
 }
 
 class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
@@ -48,6 +49,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
   
   // 路由连接池
   RouterConnectionPool _routerConnectionPool;
+
+  // 停机中标记与在途请求计数（优雅停机靠它判断何时可以真正退出）
+  bool _draining = false;
+  int _inFlightRequests = 0;
 
   _ApplicationHttpServerDelegate(this.application) {}
 
@@ -128,24 +133,48 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
   }
 
   @override
-  dynamic close() {
-    // 关闭路由连接池（从未 listen 过时连接池还不存在）
+  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) async {
+    // 先停止接收新连接，再等在途请求结束，最后释放连接池。
+    // 顺序反了会让正在处理的请求拿到已被关闭的连接池。
+    _draining = true;
+    dynamic result;
+    if (this.server != null) {
+      result = await this.server.close();
+    }
+    await _drain(drainTimeout);
     if (_routerConnectionPool != null) {
       _routerConnectionPool.close();
     }
-    // 关闭服务器（未 listen 或已关闭时 server 为 null）
-    if (this.server == null) {
-      return null;
+    return result;
+  }
+
+  /// 等待在途请求结束，最多等 [timeout]
+  Future<void> _drain(Duration timeout) async {
+    if (_inFlightRequests == 0) {
+      return;
     }
-    return this.server.close();
+    DateTime deadline = DateTime.now().add(timeout);
+    while (_inFlightRequests > 0 && DateTime.now().isBefore(deadline)) {
+      await Future.delayed(Duration(milliseconds: 20));
+    }
   }
 
   // 请求处理
   Future<dynamic> handleRequest(HttpRequest req) async {
+    // 停机中：立刻回 503，让客户端去别的实例重试，而不是被静默挂住
+    if (_draining || this.application.applicationContext.currentStage != ApplicationStage.RUNNING) {
+      await this._writeErrorToResponse(req.response, HttpStatus.serviceUnavailable, 'Server is shutting down',
+          headers: {'Connection': 'close', 'Retry-After': '1'});
+      return true;
+    }
     if (this.application.applicationContext.currentStage == ApplicationStage.RUNNING) {
       HttpResponse res = req.response;
       HttpRequestInterceptorState interceptorState = HttpRequestInterceptorState();
       Context context;
+      Stopwatch stopwatch = Stopwatch()..start();
+      MetricsCollector metrics = MetricsCollector.instance;
+      _inFlightRequests++;
+      metrics.begin();
 
       try {
         // 请求体超限直接拒绝：不进入拦截器/中间件/路由，避免把大包读进内存
@@ -209,6 +238,9 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         } catch (e) {
           print('Error releasing response: $e');
         }
+        _inFlightRequests--;
+        metrics.end(res.statusCode, stopwatch.elapsed);
+        metrics.recordPath(req.uri.path);
       }
       
       return true;

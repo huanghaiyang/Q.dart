@@ -66,6 +66,18 @@ abstract class Application extends CloseableAware
   // 注册全局异常处理器
   void onException(ExceptionHandlerCallback callback);
 
+  // 注册健康检查（GET healthPath）与指标（GET metricsPath）
+  void enableObservability({
+    String healthPath,
+    String metricsPath,
+    bool exposeMetrics,
+    Map<String, Future<bool> Function()> checks,
+  });
+
+  /// 关闭应用；[drainTimeout] 为等待在途请求结束的最长时间
+  @override
+  Future<dynamic> close({Duration drainTimeout});
+
   dynamic getDelegate(Type delegateType);
 
   void init();
@@ -360,6 +372,22 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   @override
   void onException(ExceptionHandlerCallback callback) => ErrorHandler.instance().register(callback);
 
+  // 注册健康检查与指标路由
+  @override
+  void enableObservability({
+    String healthPath = '/health',
+    String metricsPath = '/metrics',
+    bool exposeMetrics = true,
+    Map<String, Future<bool> Function()> checks = const <String, Future<bool> Function()>{},
+  }) {
+    ObservabilityHandler.instance(
+      healthPath: healthPath,
+      metricsPath: metricsPath,
+      exposeMetrics: exposeMetrics,
+      checks: checks,
+    ).register(this);
+  }
+
   @override
   List<ResponseProcessor> get responseProcessors {
     return this.responseProcessors_;
@@ -433,7 +461,9 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   }
 
   @override
-  Future<dynamic> close() => applicationClosableDelegate.close();
+  /// 关闭应用；[drainTimeout] 为等待在途请求结束的最长时间
+  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) =>
+      applicationClosableDelegate.close(drainTimeout: drainTimeout);
 
   @override
   void route(Router t) {

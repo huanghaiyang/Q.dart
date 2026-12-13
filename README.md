@@ -211,20 +211,39 @@ CacheManagerImpl strict = CacheManagerImpl.requireRedis(configure, client); // �
 `RedisCache` 的值经过类型标记包装，`"123"` 这类字符串不会在读回时变成 `int`；
 `ttl` 小于 1 秒按 1 秒下发（Redis 的 `setex` 不接受 0），小于等于 0 直接删除。
 
-### 7. 验证
+### 7. 可观测性与优雅停机
 
-仓库带五份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+```dart
+app.enableObservability(
+  healthPath: '/health',
+  metricsPath: '/metrics',
+  exposeMetrics: true,
+  checks: {'database': () async => await pingDb()},
+);
+
+// 停机：先停止接收新连接，等在途请求结束（默认 5 秒），再释放连接池
+await app.close(drainTimeout: Duration(seconds: 10));
+```
+
+- `GET /health`：`{"status":"UP","uptimeSeconds":..,"activeRequests":0,"totalRequests":..,"checks":{...}}`，任一探针失败或抛异常即 `DOWN`
+- `GET /metrics`：请求总数、在途数、4xx/5xx 计数、状态码分桶、平均/最大延迟、Top 路径
+- 停机窗口内的新请求返回 `503` + `Retry-After: 1` + `Connection: close`，让客户端重试到其他实例
+
+### 8. 验证
+
+仓库带六份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
-dart test/extension_verify.dart   # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
-dart test/middleware_verify.dart  # 限流 429 与短路语义
-dart test/overload_verify.dart    # 并发打满连接池 -> 503 + Retry-After
-dart test/body_limit_verify.dart  # 请求体超限 -> 413（含 chunked）
-dart test/security_verify.dart    # CSRF 双提交 / 令牌过期 / 安全头 / XSS 拦截
+dart test/extension_verify.dart      # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
+dart test/middleware_verify.dart     # 限流 429 与短路语义
+dart test/overload_verify.dart       # 并发打满连接池 -> 503 + Retry-After
+dart test/body_limit_verify.dart     # 请求体超限 -> 413（含 chunked）
+dart test/security_verify.dart       # CSRF 双提交 / 令牌过期 / 安全头 / XSS 拦截
+dart test/observability_verify.dart  # /health /metrics 与优雅停机
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
-CSRF 生成器与 Redis 序列化见 `test/security_test.dart`。
+CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`。
 
 ## 文档
 

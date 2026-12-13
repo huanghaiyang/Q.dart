@@ -57,6 +57,8 @@ export 'src/helpers/Helpers.dart';
 export 'src/interceptor/Interceptor.dart';
 export 'src/listener/Listener.dart';
 export 'src/middleware/Middlewares.dart';
+export 'src/observability/MetricsCollector.dart';
+export 'src/observability/ObservabilityHandler.dart';
 export 'src/multipart/Multipart.dart';
 export 'src/query/Query.dart';
 export 'src/query/Value.dart';

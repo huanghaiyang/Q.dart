@@ -1,3 +1,13 @@
+## 1.1.2
+
+- 新增可观测性：`Application.enableObservability()` 注册 `GET /health` 与 `GET /metrics`（路径可改、指标可关闭）
+- `/health` 输出 `status`/`uptimeSeconds`/`activeRequests`/`totalRequests`，支持 `checks` 自定义探针，探针抛异常判 `DOWN` 而不是把健康检查打挂
+- `/metrics` 输出请求总数、在途数、4xx/5xx 计数、状态码分桶、平均/最大延迟与 Top 路径
+- 新增 `MetricsCollector`（进程内聚合，不保存原始样本）并在请求入口埋点
+- 优雅停机：`Application.close({drainTimeout})` 先停止接收新连接，再等待在途请求结束（默认 5 秒），最后释放连接池；原实现先关连接池，在途请求可能拿到已关闭的池
+- 停机中到达的请求返回 `503` + `Retry-After: 1` + `Connection: close`，不再被静默挂住（原来 `stage != RUNNING` 时直接返回，响应没人关）
+- 新增 `test/observability_test.dart`（7 项）、`test/observability_verify.dart`（16 项）与 `test/example/observability_resources`
+
 ## 1.1.1
 
 - 修复 CSRF 令牌过期返回 `500`：`CsrfTokenGenerator.validateAndExtractToken` 改为返回 `null`（原实现抛 `Exception('Token expired')`，被统一异常处理兜成 500），畸形/空令牌同样返回 `null`
