@@ -265,7 +265,25 @@ app.webSocket('/ws/*', (WebSocket socket, HttpRequest request) async {   // 前�
 - 升级成功后的连接不进入拦截器/中间件/路由，生命周期由回调负责
 - 回调异常只关闭当前连接，服务器继续服务其它请求
 
-### 10. OpenAPI 文档
+### 10. 路由分组（Blueprint）与分组中间件
+
+```dart
+Blueprint api = Blueprint('api', prefix: '/api')
+  ..use(AuthMiddleware())      // 只对 /api/* 生效
+  ..use(AuditMiddleware());
+
+api.get('/users/:id', (Context context, [HttpRequest req, HttpResponse res]) async {
+  return {'id': context.router.pathVariables['id']};
+});
+
+app.registerBlueprint(api);
+```
+
+- 分组中间件按 `priority` 从大到小包裹，第一个进入、最后退出；`onFinished()` 进入下一层
+- 短路时只需设 `context.response.statusCode` 与 `context.response.body` 后返回，框架照常写出（不必自己 `close()`）
+- 组外路由不会执行该组中间件；分组中间件不注册到全局中间件列表
+
+### 11. OpenAPI 文档
 
 ```dart
 app.enableOpenApi(
@@ -279,7 +297,7 @@ app.enableOpenApi(
 - 同一路径的多个方法合并进同一个 pathItem；文档在请求时生成，后注册的路由也会出现
 - 请求体 schema 无法从闭包推断，需要业务侧自行补充（生成器只保证路径/方法/参数骨架正确）
 
-### 11. 验证
+### 12. 验证
 
 仓库带九份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 

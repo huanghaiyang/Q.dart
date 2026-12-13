@@ -1,3 +1,12 @@
+## 1.1.6
+
+- 新增路由分组中间件：`Blueprint.use()` / `useAll()`，只在该组路由命中后执行（原来 `Middleware.group` 字段没有任何运行时语义）
+- 中间件按 `priority` 从大到小包裹，第一个进入、最后退出；可通过 `onFinished()` 进入下一层
+- 中间件短路不再需要自己 close 响应：设 `statusCode` + `body` 后直接返回，框架照常写出（状态码与内容类型保留）
+- `handleRouter` 增加 `committed` 早退：分组中间件或处理器已自行写出响应时，不再用处理结果覆盖
+- 修复 `timeout_test` 的时序断言过紧（200ms 延迟 vs `duration < 200ms`），改 800ms 延迟 + 500ms 阈值，消除并行跑测时的偶发失败
+- 新增 `test/blueprint_test.dart`（8 项）、`test/blueprint_middleware_verify.dart`（12 项）与 `test/example/blueprint_resources`
+
 ## 1.1.5
 
 - 新增 OpenAPI 3.0 文档生成：`Application.enableOpenApi()` 注册 `GET /openapi.json`

@@ -21,7 +21,7 @@ void main() {
     });
 
     app.get('/slow', (Context context, [HttpRequest req, HttpResponse res]) async {
-      await Future.delayed(Duration(milliseconds: 200)); // 200ms 延迟，会超时
+      await Future.delayed(Duration(milliseconds: 800)); // 800ms 延迟，会超时
       return 'Slow response';
     }).setTimeout(RequestTimeout(
       Duration(milliseconds: 100), // 100ms 超时
@@ -65,8 +65,8 @@ void main() {
       print('Slow route duration: ${duration.inMilliseconds}ms');
       print('Slow route response: ${response.body}');
 
-      // 应该快速返回（超时），而不是等待 200ms（允许一定误差）
-      expect(duration.inMilliseconds, lessThan(200));
+      // 应该在超时时间附近返回，而不是等满 800ms（阈值放宽到 500ms，避免并行跑测时抖动）
+      expect(duration.inMilliseconds, lessThan(500));
       expect(response.body, equals('"Request timeout"')); // JSON 编码后的字符串
     });
 

@@ -392,6 +392,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       await this._applyRouterChain(router, router);
       List positionArguments = await this._applyReflectParams(router, context);
       dynamic result = await this._applyHandler(router, positionArguments);
+      // 分组中间件或处理器已经自己写出响应（例如 401），不要再用处理结果覆盖
+      if (context.response.committed) {
+        return context;
+      }
       // 如果执行的结果是一个重定向
       if (result is Redirect) {
         await this._applyRedirect(router, context, result, req);
