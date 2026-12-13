@@ -29,9 +29,17 @@ void corsRules() {
   check('cors max age', cors.preflightHeaders(requestOrigin: 'https://api.example.com')[CorsHeaders.MAX_AGE] == '600');
 
   CorsConfigure credentials = CorsConfigure(allowedOrigins: [], allowedCredentials: ['true']);
-  check('cors credentials echo', credentials.resolveOrigin('http://localhost:3000') == 'http://localhost:3000');
-  check('cors credentials header', credentials.responseHeaders('http://localhost:3000')[CorsHeaders.ALLOW_CREDENTIALS] == 'true');
-  check('cors credentials vary', credentials.responseHeaders('http://localhost:3000')[CorsHeaders.VARY] == 'Origin');
+  // 安全修复：允许所有来源与「携带凭证」互斥，未配置来源时必须拒绝回显
+  check('cors credentials denied without allowlist', credentials.resolveOrigin('http://localhost:3000') == '');
+  check('cors credentials header absent', credentials.responseHeaders('http://localhost:3000').isEmpty);
+  check('cors credentials not allowed', !credentials.isOriginAllowed('http://localhost:3000'));
+
+  CorsConfigure credentialsWithList =
+      CorsConfigure(allowedOrigins: ['http://localhost:3000'], allowedCredentials: ['true']);
+  check('cors credentials echo with allowlist',
+      credentialsWithList.resolveOrigin('http://localhost:3000') == 'http://localhost:3000');
+  check('cors credentials header with allowlist',
+      credentialsWithList.responseHeaders('http://localhost:3000')[CorsHeaders.ALLOW_CREDENTIALS] == 'true');
 
   CorsConfigure open = CorsConfigure(allowedOrigins: []);
   check('cors default wildcard', open.resolveOrigin('http://any.host') == '*');

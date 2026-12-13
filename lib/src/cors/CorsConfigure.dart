@@ -91,7 +91,11 @@ class CorsConfigure {
         maxAge: configure.maxAge);
   }
 
-  /// 是否允许所有来源（未配置时不限制来源，与历史行为保持一致）。
+  /// 是否允许所有来源（未配置或显式配置 `*`）。
+  ///
+  /// 注意：允许所有来源与「允许携带凭证」是互斥的。两者同时成立时
+  /// 回显任意 Origin 会让任意站点带着受害者 Cookie 跨域读写接口，
+  /// 等价于关闭同源策略，因此 [isOriginAllowed] / [resolveOrigin] 会按拒绝处理。
   bool get allowAllOrigins => allowedOrigins.isEmpty || allowedOrigins.contains('*');
 
   /// 允许方法与允许头，用于预检响应。
@@ -113,7 +117,8 @@ class CorsConfigure {
   bool isOriginAllowed(dynamic origin) {
     String target = _asString(origin);
     if (target.isEmpty) return false;
-    if (allowAllOrigins) return true;
+    // 通配来源 + 凭证：不回显、不放行，避免任意站点携带 Cookie 访问
+    if (allowAllOrigins) return !allowCredentials;
     String normalizedTarget = target.toLowerCase();
     for (String pattern in allowedOrigins) {
       if (_matchOrigin(pattern.toLowerCase(), normalizedTarget)) {
@@ -130,7 +135,10 @@ class CorsConfigure {
       return allowAllOrigins && !allowCredentials ? '*' : '';
     }
     if (allowAllOrigins) {
-      return allowCredentials ? origin : '*';
+      // 允许所有来源时只能回 `*`，且不允许与凭证组合：
+      // `Access-Control-Allow-Origin: <任意来源>` + `Allow-Credentials: true`
+      // 会让任意站点读取带登录态的响应，这里直接按「来源不被允许」处理。
+      return allowCredentials ? '' : '*';
     }
     return isOriginAllowed(origin) ? origin : '';
   }

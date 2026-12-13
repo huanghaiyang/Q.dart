@@ -38,10 +38,25 @@ class RateLimitMiddleware implements Middleware {
   /// 限制策略
   final RateLimitStrategy strategy;
 
+  /// HEADER 策略下可自定义的客户端标识请求头
+  final String clientIdHeader;
+
+  /// 是否信任 [clientIdHeader]。
+  ///
+  /// 只有在该请求头一定由可信网关/反向代理注入时才应打开；
+  /// 默认关闭，否则客户端随手换一个头就能绕过限流。
+  final bool trustClientIdHeader;
+
+  /// 计数表容量上限，避免客户端可控 key 撑爆内存
+  final int maxClients;
+
   RateLimitMiddleware({
     this.windowSeconds = 60,
     this.maxRequests = 100,
     this.strategy = RateLimitStrategy.IP,
+    this.clientIdHeader = 'X-Client-Id',
+    this.trustClientIdHeader = false,
+    this.maxClients = 10000,
   });
 
   @override
@@ -97,7 +112,12 @@ class RateLimitMiddleware implements Middleware {
       case RateLimitStrategy.IP:
         return remoteAddress;
       case RateLimitStrategy.HEADER:
-        return req.headers.value('X-Client-Id') ?? remoteAddress;
+        if (!trustClientIdHeader) {
+          // 不信任客户端自报的标识，退回按连接地址限流
+          return remoteAddress;
+        }
+        String headerValue = req.headers.value(clientIdHeader);
+        return headerValue == null || headerValue.isEmpty ? remoteAddress : headerValue;
       case RateLimitStrategy.TOKEN:
         String token = req.headers.value('Authorization');
         return token?.replaceFirst('Bearer ', '') ?? remoteAddress;
@@ -120,9 +140,18 @@ class RateLimitMiddleware implements Middleware {
   void _recordRequest(String clientId) {
     _RateLimitInfo info = _rateLimits[clientId];
     if (info == null || DateTime.now().difference(info.startTime).inSeconds >= windowSeconds) {
+      _evictIfNeeded();
       _rateLimits[clientId] = _RateLimitInfo(DateTime.now(), 1);
     } else {
       info.count++;
+    }
+  }
+
+  /// 计数表超过容量时按插入顺序淘汰最旧的客户端，防止内存被海量 key 撑爆
+  void _evictIfNeeded() {
+    if (_rateLimits.length < maxClients) return;
+    while (_rateLimits.length >= maxClients) {
+      _rateLimits.remove(_rateLimits.keys.first);
     }
   }
 

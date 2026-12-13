@@ -35,14 +35,19 @@ class WebSocketEndpoint {
 ///
 /// 约定：
 /// - 只处理 `Upgrade: websocket` 的请求，普通 HTTP 请求打到同一路径返回 `426 Upgrade Required`；
-/// - 升级成功后该请求不再进入拦截器/中间件/路由，连接生命周期由业务回调负责；
-/// - 回调抛出的异常会关闭连接并打印，不影响服务器其它请求。
+/// - 升级前会在服务器入口先执行拦截器链（认证/权限等），拒绝时不会升级；
+/// - 升级时校验 `Origin`：未显式配置 [allowedOrigins] 时要求同源，避免跨站 WebSocket 劫持；
+/// - 连接生命周期由业务回调负责，回调异常只关闭该连接。
 class WebSocketRegistry {
   static final WebSocketRegistry instance = WebSocketRegistry._();
 
   WebSocketRegistry._();
 
   final List<WebSocketEndpoint> _endpoints = <WebSocketEndpoint>[];
+
+  /// 允许的 Origin 白名单。为空表示只允许同源；
+  /// 配置 `*` 表示允许任意来源（不推荐，浏览器场景下等于放弃 CSWSH 防护）。
+  List<String> allowedOrigins = <String>[];
 
   List<WebSocketEndpoint> get endpoints => List.unmodifiable(_endpoints);
 
@@ -80,17 +85,22 @@ class WebSocketRegistry {
       await response.close();
       return true;
     }
+    if (!isOriginAllowed(request)) {
+      HttpResponse response = request.response;
+      response.statusCode = HttpStatus.forbidden;
+      response.headers.contentType = ContentType.json;
+      response.write('{"status":403,"error":"Forbidden","message":"Cross-origin WebSocket is not allowed"}');
+      await response.close();
+      return true;
+    }
     WebSocket socket;
     try {
       socket = await WebSocketTransformer.upgrade(request);
     } catch (e) {
-      print('WebSocket upgrade failed: $e');
       return true;
     }
     // 不 await 回调：长连接会一直挂着，交给业务回调自行管理生命周期
     Future.sync(() => endpoint.handler(socket, request)).catchError((dynamic error, StackTrace stack) async {
-      print('WebSocket handler error: $error');
-      print('Stack trace: $stack');
       try {
         await socket.close(WebSocketStatus.internalServerError, 'handler error');
       } catch (e) {
@@ -98,5 +108,37 @@ class WebSocketRegistry {
       }
     });
     return true;
+  }
+
+  /// 校验握手请求的 `Origin`：
+  /// - 没有 Origin（非浏览器客户端）放行；
+  /// - 配置了白名单则必须命中；
+  /// - 未配置白名单时要求 Origin 的 host 与 `Host` 头一致（同源）。
+  bool isOriginAllowed(HttpRequest request) {
+    String origin = request.headers.value('origin');
+    if (origin == null || origin.isEmpty) {
+      return true;
+    }
+    Uri originUri = Uri.tryParse(origin);
+    if (originUri == null || originUri.host.isEmpty) {
+      return false;
+    }
+    String normalizedOrigin = origin.toLowerCase();
+    if (allowedOrigins != null && allowedOrigins.isNotEmpty) {
+      return allowedOrigins.any((String allowed) {
+        String rule = allowed == null ? '' : allowed.toLowerCase();
+        return rule == '*' || rule == normalizedOrigin;
+      });
+    }
+    String hostHeader = request.headers.value(HttpHeaders.hostHeader);
+    if (hostHeader == null || hostHeader.isEmpty) {
+      return false;
+    }
+    String hostName = hostHeader;
+    int colonIndex = hostHeader.lastIndexOf(':');
+    if (colonIndex > 0 && !hostHeader.contains(']')) {
+      hostName = hostHeader.substring(0, colonIndex);
+    }
+    return originUri.host.toLowerCase() == hostName.toLowerCase();
   }
 }

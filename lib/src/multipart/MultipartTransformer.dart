@@ -134,24 +134,12 @@ Future<MultipartValueMap> transform(HttpRequest req, List<int> data, {bool fixNa
   }
   
   // 提取字段
-  // 使用KMP算法查找所有的字段边界
-  // 查找所有字段边界的位置
+  // 一次性取出所有字段边界的结束位置：反复 sublist + 重建匹配器是 O(n²)，
+  // 大文件上传时会被放大成明显的 CPU 占用。
   List<int> boundaryPositions = [];
-  int currentPosition = 0;
-  
-  while (currentPosition < body.length) {
-    KnuthMorrisPrattMatcher fieldMatcher = KnuthMorrisPrattMatcher(matchedFieldBoundary);
-    List<int> remainingBody = List.from(body.getRange(currentPosition, body.length));
-    int matchIndex = fieldMatcher.match(remainingBody);
-    
-    if (matchIndex == -1) {
-      break;
-    }
-    
-    // 计算边界的开始位置
-    int boundaryStart = matchIndex - matchedFieldBoundary.length + 1;
-    boundaryPositions.add(currentPosition + boundaryStart);
-    currentPosition = currentPosition + matchIndex + 1;
+  List<int> matchEnds = KnuthMorrisPrattMatcher(matchedFieldBoundary).matchAll(body);
+  for (int matchIndex in matchEnds) {
+    boundaryPositions.add(matchIndex - matchedFieldBoundary.length + 1);
   }
   
   // 提取字段
@@ -160,8 +148,7 @@ Future<MultipartValueMap> transform(HttpRequest req, List<int> data, {bool fixNa
     List<int> partBytes = List.from(body.getRange(startIndex, boundaryPosition));
     if (partBytes.isNotEmpty) {
       // 调试：输出提取的partBytes信息
-      print('Extracted part bytes length: ${partBytes.length}');
-      print('Extracted part bytes first 50: ${partBytes.take(50).toList()}');
+      // 调试输出已移除：上传内容属于敏感数据，禁止写入标准输出
       requestParts.add(RequestPart(partBytes));
     }
     // 跳过整个边界
@@ -173,8 +160,7 @@ Future<MultipartValueMap> transform(HttpRequest req, List<int> data, {bool fixNa
     List<int> partBytes = List.from(body.getRange(startIndex, body.length));
     if (partBytes.isNotEmpty) {
       // 调试：输出提取的partBytes信息
-      print('Extracted part bytes length: ${partBytes.length}');
-      print('Extracted part bytes first 50: ${partBytes.take(50).toList()}');
+      // 调试输出已移除：上传内容属于敏感数据，禁止写入标准输出
       requestParts.add(RequestPart(partBytes));
     }
   }
@@ -250,14 +236,7 @@ Map getProps(String info, bool fixNameSuffixIfArray) {
 MultipartValueMap mapResult(List<RequestPart> requestParts, bool fixNameSuffixIfArray, List<int> fieldBoundary, List<int> endBoundary, List<int> boundaryUnits, List<int> matchedFieldBoundary, List<int> matchedEndBoundary) {
   Map<String, List<Value>> result = Map();
 
-  // 调试：输出requestParts信息
-  print('Request parts count in mapResult: ${requestParts.length}');
-  
   requestParts.forEach((RequestPart requestPart) {
-    // 调试：输出requestPart信息
-    print('Request part bytes length: ${requestPart.bytes.length}');
-    print('Request part first 50 bytes: ${requestPart.bytes.take(50).toList()}');
-    
     Value value;
     int splitIndex = -1;
     int delimiterLength = 0;
@@ -276,12 +255,8 @@ MultipartValueMap mapResult(List<RequestPart> requestParts, bool fixNameSuffixIf
       }
     }
     
-    // 调试：输出splitIndex信息
-    print('Split index: $splitIndex');
-    
     if (splitIndex == -1) {
       // 跳过无效的请求部分
-      print('Skipping invalid request part: no delimiter found');
       return;
     }
     
@@ -293,12 +268,11 @@ MultipartValueMap mapResult(List<RequestPart> requestParts, bool fixNameSuffixIf
     // 去除开头的空白字符（包括换行符）
     info = info.trim();
     
-    // 调试：输出info信息
-    print('Info: $info');
+    // 调试：输出info信息已移除（Content-Disposition 可能含客户端文件名等敏感信息）
     
     if (!info.toLowerCase().startsWith(CONTENT_DISPOSITION.toLowerCase())) {
       // 跳过无效的请求部分
-      print('Skipping invalid request part: not starts with CONTENT_DISPOSITION');
+      return;
       return;
     }
     int contentTypeIndex = info.toLowerCase().indexOf(CONTENT_TYPE.toLowerCase());
@@ -335,46 +309,45 @@ MultipartValueMap mapResult(List<RequestPart> requestParts, bool fixNameSuffixIf
       }
     }
     
-    // 去除内容末尾的空白字符（包括换行符和"--"序列）
-    while (contentBytes.isNotEmpty) {
-      // 检查是否以"\r\n--"结尾
-      if (contentBytes.length >= 4 && contentBytes[contentBytes.length - 4] == 13 && contentBytes[contentBytes.length - 3] == 10 && contentBytes[contentBytes.length - 2] == '-'.codeUnitAt(0) && contentBytes[contentBytes.length - 1] == '-'.codeUnitAt(0)) {
-        contentBytes = contentBytes.sublist(0, contentBytes.length - 4);
-      }
-      // 检查是否以"\n--"结尾
-      else if (contentBytes.length >= 3 && contentBytes[contentBytes.length - 3] == 10 && contentBytes[contentBytes.length - 2] == '-'.codeUnitAt(0) && contentBytes[contentBytes.length - 1] == '-'.codeUnitAt(0)) {
-        contentBytes = contentBytes.sublist(0, contentBytes.length - 3);
-      }
-      // 检查是否以"--"结尾
-      else if (contentBytes.length >= 2 && contentBytes[contentBytes.length - 2] == '-'.codeUnitAt(0) && contentBytes[contentBytes.length - 1] == '-'.codeUnitAt(0)) {
-        contentBytes = contentBytes.sublist(0, contentBytes.length - 2);
-      }
-      // 检查是否以换行符结尾
-      else if (contentBytes.length >= 1 && (contentBytes.last == 10 || contentBytes.last == 13)) {
-        contentBytes = contentBytes.sublist(0, contentBytes.length - 1);
-      }
-      else {
+    // 去除内容末尾/开头的空白与残余 "--"。
+    // 用起止下标推进，避免每裁一个字节就复制一次整个内容。
+    int contentStart = 0;
+    int contentEnd = contentBytes.length;
+    int hyphen = '-'.codeUnitAt(0);
+    while (contentEnd > contentStart) {
+      if (contentEnd - contentStart >= 4 &&
+          contentBytes[contentEnd - 4] == 13 &&
+          contentBytes[contentEnd - 3] == 10 &&
+          contentBytes[contentEnd - 2] == hyphen &&
+          contentBytes[contentEnd - 1] == hyphen) {
+        contentEnd -= 4;
+      } else if (contentEnd - contentStart >= 3 &&
+          contentBytes[contentEnd - 3] == 10 &&
+          contentBytes[contentEnd - 2] == hyphen &&
+          contentBytes[contentEnd - 1] == hyphen) {
+        contentEnd -= 3;
+      } else if (contentEnd - contentStart >= 2 &&
+          contentBytes[contentEnd - 2] == hyphen &&
+          contentBytes[contentEnd - 1] == hyphen) {
+        contentEnd -= 2;
+      } else if (contentBytes[contentEnd - 1] == 10 || contentBytes[contentEnd - 1] == 13) {
+        contentEnd -= 1;
+      } else {
         break;
       }
     }
-    
-    // 去除内容开头的空白字符（包括换行符）
-    while (contentBytes.isNotEmpty && (contentBytes.first == 10 || contentBytes.first == 13)) {
-      contentBytes = contentBytes.sublist(1, contentBytes.length);
+
+    while (contentStart < contentEnd &&
+        (contentBytes[contentStart] == 10 || contentBytes[contentStart] == 13)) {
+      contentStart++;
     }
-    
-    // 调试：输出处理后的contentBytes长度
-    print('Processed contentBytes length: ${contentBytes.length}');
-    
-    // 去除内容末尾的空白字符（包括换行符）
-    while (contentBytes.isNotEmpty && (contentBytes.last == 10 || contentBytes.last == 13)) {
-      contentBytes = contentBytes.sublist(0, contentBytes.length - 1);
+
+    while (contentEnd > contentStart &&
+        (contentBytes[contentEnd - 1] == 10 || contentBytes[contentEnd - 1] == 13)) {
+      contentEnd--;
     }
-    
-    // 去除内容开头的空白字符（包括换行符）
-    while (contentBytes.isNotEmpty && (contentBytes.first == 10 || contentBytes.first == 13)) {
-      contentBytes = contentBytes.sublist(1, contentBytes.length);
-    }
+
+    contentBytes = contentBytes.sublist(contentStart, contentEnd);
     if (contentTypeIndex != -1) {
     MultipartFile namedValue = MultipartFile();
     // 找到原始字符串中的Content-Type位置
@@ -436,13 +409,8 @@ MultipartValueMap mapResult(List<RequestPart> requestParts, bool fixNameSuffixIf
       result[key] = List();
     }
     result[key].add(value);
-    // 调试：输出添加的value信息
-    print('Added value: ${value.name} = ${value is CommonValue ? (value as CommonValue).value : 'MultipartFile'}');
   }
   });
-  
-  // 调试：输出result信息
-  print('Result map: $result');
   
   return MultipartValueMap.from(result);
 }

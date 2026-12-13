@@ -29,48 +29,96 @@ class SecurityUtils {
     return List<int>.generate(length, (_) => _random.nextInt(256));
   }
 
-  /// 使用 PBKDF2 算法哈希密码
-  /// 
+  /// 使用 PBKDF2-HMAC-SHA256 哈希密码
+  ///
+  /// 结果格式：`pbkdf2_sha256$<iterations>$<salt(base64)>$<hash(base64)>`，
+  /// 参数随结果一起保存，后续可以平滑提高迭代次数。
+  ///
   /// [password] 密码
-  /// [salt] 盐值（如果不提供则自动生成）
-  /// [iterations] 迭代次数（默认为 10000）
-  static String hashPassword(String password, {String salt, int iterations = 10000}) {
-    if (salt == null) {
-      salt = generateSecureRandomString(16);
+  /// [salt] 盐值（base64，不提供则自动生成 16 字节随机盐）
+  /// [iterations] 迭代次数（默认 100000）
+  static String hashPassword(String password, {String salt, int iterations = 100000}) {
+    if (iterations == null || iterations < 1) {
+      iterations = 100000;
+    }
+    List<int> saltBytes;
+    if (salt == null || salt.isEmpty) {
+      saltBytes = generateSecureRandomBytes(16);
+    } else {
+      try {
+        saltBytes = base64Decode(salt);
+      } catch (e) {
+        // 兼容直接传明文字符串作为盐的旧用法
+        saltBytes = utf8.encode(salt);
+      }
     }
 
-    var bytes = utf8.encode(password + salt);
-    var digest = sha256.convert(bytes);
+    List<int> derived = _pbkdf2(utf8.encode(password ?? ''), saltBytes, iterations, 32);
+    return 'pbkdf2_sha256\$$iterations\$${base64Encode(saltBytes)}\$${base64Encode(derived)}';
+  }
 
-    // 多次迭代
-    for (int i = 1; i < iterations; i++) {
-      digest = sha256.convert(utf8.encode(digest.toString() + salt));
+  /// PBKDF2-HMAC-SHA256（RFC 8018）
+  static List<int> _pbkdf2(List<int> password, List<int> salt, int iterations, int keyLength) {
+    Hmac hmac = Hmac(sha256, password);
+    int blockCount = (keyLength / 32).ceil();
+    List<int> output = <int>[];
+    for (int block = 1; block <= blockCount; block++) {
+      List<int> saltBlock = List<int>.from(salt)
+        ..add((block >> 24) & 0xff)
+        ..add((block >> 16) & 0xff)
+        ..add((block >> 8) & 0xff)
+        ..add(block & 0xff);
+      List<int> u = hmac.convert(saltBlock).bytes;
+      List<int> t = List<int>.from(u);
+      for (int i = 1; i < iterations; i++) {
+        u = hmac.convert(u).bytes;
+        for (int j = 0; j < t.length; j++) {
+          t[j] ^= u[j];
+        }
+      }
+      output.addAll(t);
     }
-
-    // 返回 salt:hash 格式
-    return '$salt:${digest.toString()}';
+    return output.sublist(0, keyLength);
   }
 
   /// 验证密码
-  /// 
-  /// [password] 待验证的密码
-  /// [hashedPassword] 已哈希的密码（salt:hash 格式）
-  /// [iterations] 迭代次数（默认为 10000）
-  static bool verifyPassword(String password, String hashedPassword, {int iterations = 10000}) {
+  ///
+  /// 同时支持新的 `pbkdf2_sha256$...` 格式与旧的 `salt:sha256hex` 格式，
+  /// 比较过程使用恒定时间实现。
+  static bool verifyPassword(String password, String hashedPassword, {int iterations}) {
     try {
-      List<String> parts = hashedPassword.split(':');
-      if (parts.length != 2) return false;
+      if (password == null || hashedPassword == null) return false;
 
-      String salt = parts[0];
-      String expectedHash = parts[1];
+      if (hashedPassword.startsWith('pbkdf2_sha256\$')) {
+        List<String> parts = hashedPassword.split('\$');
+        if (parts.length != 4) return false;
+        int storedIterations = int.tryParse(parts[1]);
+        if (storedIterations == null || storedIterations < 1) return false;
+        String salt = parts[2];
+        String expected = parts[3];
+        String actual = hashPassword(password, salt: salt, iterations: storedIterations).split('\$')[3];
+        return secureCompare(expected, actual);
+      }
 
-      String actualHash = hashPassword(password, salt: salt, iterations: iterations);
-      String actualHashValue = actualHash.split(':')[1];
-
-      return expectedHash == actualHashValue;
+      // 旧格式：salt:sha256hex（保留兼容，登录成功后应迁移到 PBKDF2）
+      List<String> legacy = hashedPassword.split(':');
+      if (legacy.length != 2) return false;
+      String salt = legacy[0];
+      String expectedHash = legacy[1];
+      String actualHash = _legacyIteratedSha256(password, salt, iterations ?? 10000);
+      return secureCompare(expectedHash, actualHash);
     } catch (e) {
       return false;
     }
+  }
+
+  /// 旧版自造迭代 SHA-256，仅用于校验历史口令，新口令一律走 PBKDF2。
+  static String _legacyIteratedSha256(String password, String salt, int iterations) {
+    var digest = sha256.convert(utf8.encode(password + salt));
+    for (int i = 1; i < iterations; i++) {
+      digest = sha256.convert(utf8.encode(digest.toString() + salt));
+    }
+    return digest.toString();
   }
 
   /// 计算 HMAC
@@ -83,19 +131,14 @@ class SecurityUtils {
     return digest.toString();
   }
 
-  /// 生成 UUID
+  /// 生成符合 RFC 4122 的 v4 UUID（版本位与变体位正确）
   static String generateUuid() {
-    return '${_randomHex(8)}-${_randomHex(4)}-4${_randomHex(3)}-${_randomHex(4)}-${_randomHex(12)}';
-  }
-
-  static String _randomHex(int length) {
-    const chars = '0123456789abcdef';
-    return String.fromCharCodes(
-      Iterable.generate(
-        length,
-        (_) => chars.codeUnitAt(_random.nextInt(chars.length)),
-      ),
-    );
+    List<int> bytes = generateSecureRandomBytes(16);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex = bytes.map((int b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
   /// 安全地比较两个字符串（防止时序攻击）

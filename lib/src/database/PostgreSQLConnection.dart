@@ -8,6 +8,7 @@ class PostgreSQLConnection implements DatabaseConnection {
   final String _database;
   final String _username;
   final String _password;
+  final bool _useSSL;
   pg.PostgreSQLConnection _connection;
 
   PostgreSQLConnection({
@@ -16,11 +17,13 @@ class PostgreSQLConnection implements DatabaseConnection {
     String database,
     String username,
     String password,
+    bool useSSL = false,
   }) : _host = host,
        _port = port,
        _database = database,
        _username = username,
-       _password = password {
+       _password = password,
+       _useSSL = useSSL {
     _connection = null;
   }
 
@@ -94,6 +97,8 @@ class PostgreSQLConnection implements DatabaseConnection {
         _database,
         username: _username,
         password: _password,
+        // 生产环境请开启：跨网段访问时明文连接会把口令与查询结果暴露在链路上
+        useSSL: _useSSL,
       );
       await _connection.open();
     }

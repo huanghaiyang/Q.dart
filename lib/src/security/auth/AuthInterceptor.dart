@@ -23,6 +23,11 @@ class AuthInterceptor implements AbstractInterceptor {
 
   static AuthInterceptor _instance;
 
+  /// 重置单例（测试或重新配置时使用）
+  static void reset() {
+    _instance = null;
+  }
+
   static AuthInterceptor instance({
     Authentication authentication,
     Authorization authorization,
@@ -30,6 +35,15 @@ class AuthInterceptor implements AbstractInterceptor {
     Map<String, List<String>> pathRoles = const {},
     String tokenHeader = 'Authorization',
   }) {
+    // 已存在实例时，如果本次传入了新的认证/授权配置而单例仍是旧配置，
+    // 直接复用会让「测试环境弱配置」悄悄带到生产，这里改为按新配置重建。
+    bool authenticationChanged =
+        authentication != null && !identical(_instance?.authentication, authentication);
+    bool authorizationChanged =
+        authorization != null && !identical(_instance?.authorization, authorization);
+    if (_instance != null && (authenticationChanged || authorizationChanged)) {
+      _instance = null;
+    }
     return _instance ?? (_instance = AuthInterceptor._(
       authentication: authentication,
       authorization: authorization,
@@ -76,7 +90,10 @@ class AuthInterceptor implements AbstractInterceptor {
     }
 
     // 检查角色权限
-    if (authorization != null && pathRoles.containsKey(path)) {
+    // 按最长前缀匹配角色规则：`/api/admin` 的规则同样覆盖 `/api/admin/users`，
+    // 避免只在精确路径上做校验、子路径直接绕过。
+    List<String> requiredRoles = authorization != null ? _requiredRolesFor(path) : null;
+    if (requiredRoles != null) {
       // 从 token 中获取用户详情
       UserDetails userDetails = await authentication.getUserDetailsFromToken(token);
       if (userDetails == null) {
@@ -86,9 +103,7 @@ class AuthInterceptor implements AbstractInterceptor {
         return false;
       }
 
-      // 获取所需的角色
-      List<String> requiredRoles = pathRoles[path];
-      if (requiredRoles == null || requiredRoles.isEmpty) {
+      if (requiredRoles.isEmpty) {
         return true;
       }
 
@@ -115,7 +130,17 @@ class AuthInterceptor implements AbstractInterceptor {
 
   bool _isPublicPath(String path) {
     for (String publicPath in publicPaths) {
-      if (publicPath.endsWith('*')) {
+      if (publicPath == null || publicPath.isEmpty) continue;
+      if (publicPath == '*') {
+        return true;
+      }
+      if (publicPath.endsWith('/*')) {
+        // `/api/public/*` 只匹配该段及其子路径，不能顺带放行 `/api/publicAdmin`
+        String prefix = publicPath.substring(0, publicPath.length - 2);
+        if (path == prefix || path.startsWith('$prefix/')) {
+          return true;
+        }
+      } else if (publicPath.endsWith('*')) {
         String prefix = publicPath.substring(0, publicPath.length - 1);
         if (path.startsWith(prefix)) {
           return true;
@@ -125,5 +150,32 @@ class AuthInterceptor implements AbstractInterceptor {
       }
     }
     return false;
+  }
+
+  /// 返回该路径命中的角色规则（最长前缀优先），未命中返回 null。
+  List<String> _requiredRolesFor(String path) {
+    String matchedKey;
+    int matchedLength = -1;
+    pathRoles.forEach((String key, List<String> roles) {
+      if (key == null || key.isEmpty) return;
+      String prefix = key;
+      bool matched;
+      if (key.endsWith('/**')) {
+        prefix = key.substring(0, key.length - 3);
+        matched = path == prefix || path.startsWith('$prefix/');
+      } else if (key.endsWith('*')) {
+        prefix = key.substring(0, key.length - 1);
+        matched = path.startsWith(prefix);
+      } else {
+        // 精确路径规则同时覆盖其子路径，避免 `/api/admin` 配了角色、
+        // `/api/admin/users` 却完全不校验的情况。
+        matched = path == key || path.startsWith('$key/');
+      }
+      if (matched && prefix.length > matchedLength) {
+        matchedLength = prefix.length;
+        matchedKey = key;
+      }
+    });
+    return matchedKey == null ? null : pathRoles[matchedKey];
   }
 }

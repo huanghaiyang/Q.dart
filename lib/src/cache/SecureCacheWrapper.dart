@@ -15,10 +15,14 @@ class SecureCacheWrapper<K, V> implements Cache<K, V> {
   
   SecureCacheWrapper(this._delegate, {
     RateLimiter rateLimiter,
-    String encryptionKey = 'default_encryption_key'
+    String encryptionKey
   }) : 
     _rateLimiter = rateLimiter ?? RateLimiter(),
-    _encryptionKey = encryptionKey;
+    _encryptionKey = encryptionKey {
+    if (_encryptionKey == null || _encryptionKey.isEmpty) {
+      throw ArgumentError('SecureCacheWrapper 必须配置非空 encryptionKey，禁止使用默认密钥');
+    }
+  }
   
   @override
   Future<V> get(K key) async {
@@ -56,9 +60,11 @@ class SecureCacheWrapper<K, V> implements Cache<K, V> {
     final safeKey = _sanitizeKey(key);
     
     // 检查并处理敏感数据
+    // 字符串一律加密：原先只在命中几条正则时才"加密"（且实现只是 base64），
+    // 对象/Map 仍然明文落盘，等于没有保护。非 String 无法安全序列化，保持原样。
     V processedValue = value;
-    if (CacheSecurityUtils.isSensitiveData(value)) {
-      final encrypted = CacheSecurityUtils.encrypt(value.toString(), _encryptionKey);
+    if (value is String) {
+      final encrypted = CacheSecurityUtils.encrypt(value, _encryptionKey);
       processedValue = ('encrypted:$encrypted') as V;
     }
     

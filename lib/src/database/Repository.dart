@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'DatabaseConnectionPool.dart';
+import 'SqlFragmentValidator.dart';
 
 /// Repository 基础接口
 /// 提供基本的 CRUD 操作
@@ -71,13 +72,15 @@ abstract class Repository<T> {
 
   /// 批量删除
   /// 
-  /// [where] WHERE 条件
+  /// [where] WHERE 条件（只允许占位符形式，值放 [params]）
   /// [params] 查询参数
+  /// [allowFullTable] 是否允许不带条件删除全表，默认 false
   /// 
   /// 返回删除的行数
   Future<int> deleteWhere({
     String where,
     List<dynamic> params,
+    bool allowFullTable,
   });
 
   /// 统计实体数量
@@ -114,8 +117,8 @@ abstract class BaseRepository<T> implements Repository<T> {
     String tableName,
     String primaryKey = 'id',
   }) : _connectionPool = connectionPool,
-       _tableName = tableName,
-       _primaryKey = primaryKey;
+       _tableName = SqlFragmentValidator.requireIdentifier(tableName, field: 'tableName'),
+       _primaryKey = SqlFragmentValidator.requireIdentifier(primaryKey, field: 'primaryKey');
 
   @override
   Future<T> findById(dynamic id) async {
@@ -147,23 +150,27 @@ abstract class BaseRepository<T> implements Repository<T> {
   }) async {
     String sql = 'SELECT * FROM $_tableName';
     List<dynamic> queryParams = [];
-    
+
     if (where != null && where.isNotEmpty) {
+      SqlFragmentValidator.requireSafeWhere(where);
       sql += ' WHERE $where';
       if (params != null) {
         queryParams.addAll(params);
       }
     }
-    
+
     if (orderBy != null && orderBy.isNotEmpty) {
+      SqlFragmentValidator.requireSafeOrderBy(orderBy);
       sql += ' ORDER BY $orderBy';
     }
-    
+
     if (limit != null) {
+      if (limit < 0) throw ArgumentError('limit 不能为负数');
       sql += ' LIMIT $limit';
     }
-    
+
     if (offset != null) {
+      if (offset < 0) throw ArgumentError('offset 不能为负数');
       sql += ' OFFSET $offset';
     }
     
@@ -185,7 +192,9 @@ abstract class BaseRepository<T> implements Repository<T> {
   @override
   Future<T> insert(T entity) async {
     final data = _entityToMap(entity);
-    final columns = data.keys.join(', ');
+    final columns = data.keys
+        .map((key) => SqlFragmentValidator.requireIdentifier('$key', field: 'column'))
+        .join(', ');
     final placeholders = List.filled(data.length, '?').join(', ');
     final values = data.values.toList();
     
@@ -206,7 +215,9 @@ abstract class BaseRepository<T> implements Repository<T> {
     }
     
     final data = _entityToMap(entity);
-    final setClause = data.keys.map((key) => '$key = ?').join(', ');
+    final setClause = data.keys
+        .map((key) => '${SqlFragmentValidator.requireIdentifier('$key', field: 'column')} = ?')
+        .join(', ');
     final values = [...data.values.toList(), id];
     
     await _connectionPool.execute(
@@ -241,17 +252,22 @@ abstract class BaseRepository<T> implements Repository<T> {
   Future<int> deleteWhere({
     String where,
     List<dynamic> params,
+    bool allowFullTable = false,
   }) async {
+    if ((where == null || where.trim().isEmpty) && !allowFullTable) {
+      throw ArgumentError('deleteWhere 拒绝无条件的全表删除；如确需清空请显式传 allowFullTable: true');
+    }
     String sql = 'DELETE FROM $_tableName';
     List<dynamic> queryParams = [];
-    
+
     if (where != null && where.isNotEmpty) {
+      SqlFragmentValidator.requireSafeWhere(where);
       sql += ' WHERE $where';
       if (params != null) {
         queryParams.addAll(params);
       }
     }
-    
+
     return await _connectionPool.execute(sql, params: queryParams);
   }
 
@@ -262,8 +278,9 @@ abstract class BaseRepository<T> implements Repository<T> {
   }) async {
     String sql = 'SELECT COUNT(*) as count FROM $_tableName';
     List<dynamic> queryParams = [];
-    
+
     if (where != null && where.isNotEmpty) {
+      SqlFragmentValidator.requireSafeWhere(where);
       sql += ' WHERE $where';
       if (params != null) {
         queryParams.addAll(params);

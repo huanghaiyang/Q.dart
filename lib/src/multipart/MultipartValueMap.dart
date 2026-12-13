@@ -102,12 +102,12 @@ class _MultipartValueMap<K, V> implements MultipartValueMap<K, V> {
       try {
         return List<CommonValue>.from(values);
       } catch (err) {
-        print('Trying convert List to List<CommonValue> failed.');
+        // 类型不匹配：继续尝试文件列表
       }
       try {
         return List<MultipartFile>.from(values);
       } catch (err) {
-        print('Trying convert List to List<MultipartFile> failed.');
+        // 两种类型都不匹配，返回 null
       }
     }
     return null;
@@ -200,10 +200,6 @@ class _MultipartValueMap<K, V> implements MultipartValueMap<K, V> {
 
   @override
   V operator [](Object key) {
-    // 调试：输出store内容
-    print('Store: $store');
-    print('Trying to get key: $key');
-    print('Store contains key: ${store.containsKey(key)}');
     return this.store[key];
   }
 

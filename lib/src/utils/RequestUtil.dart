@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -65,9 +66,9 @@ class RequestUtil {
     return Uint8List.fromList(concatenated);
   }
 
-  /// 获取请求体的字符串数据
+  /// 获取请求体的字符串数据（按 UTF-8 解码，畸形字节用替换字符兜底）
   static Future<String> getRequestBodyString(HttpRequest req, {int maxBytes}) async {
     Uint8List bytes = await getRequestBodyBytes(req, maxBytes: maxBytes);
-    return String.fromCharCodes(bytes);
+    return utf8.decode(bytes, allowMalformed: true);
   }
 }

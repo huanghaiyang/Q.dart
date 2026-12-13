@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'DatabaseConnection.dart';
 import 'DatabaseConnectionPool.dart';
 import 'Migration.dart';
+import 'SqlFragmentValidator.dart';
 
 /// 迁移运行器配置
 class MigrationRunnerConfig {
@@ -28,8 +30,8 @@ class MigrationRunner {
     List<Migration> migrations,
     MigrationRunnerConfig config,
   }) : _connectionPool = connectionPool,
-       _migrations = migrations,
-       _config = config;
+       _migrations = migrations ?? <Migration>[],
+       _config = config ?? MigrationRunnerConfig();
 
   /// 运行所有待执行的迁移
   Future<void> run() async {
@@ -107,11 +109,23 @@ class MigrationRunner {
 
   /// 检查表是否存在
   Future<bool> _tableExists(String tableName) async {
-    final results = await _connectionPool.query(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-      params: [tableName],
-    );
-    return results.isNotEmpty;
+    String safeTable = SqlFragmentValidator.requireIdentifier(tableName, field: 'migrationTable');
+    try {
+      // SQLite
+      final results = await _connectionPool.query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+        params: [safeTable],
+      );
+      return results.isNotEmpty;
+    } catch (e) {
+      // MySQL / PostgreSQL 没有 sqlite_master，直接用一次空查询探测
+      try {
+        await _connectionPool.query('SELECT 1 FROM $safeTable WHERE 1 = 0');
+        return true;
+      } catch (inner) {
+        return false;
+      }
+    }
   }
 
   /// 获取当前数据库版本
@@ -130,14 +144,16 @@ class MigrationRunner {
   /// 运行向上迁移
   Future<void> _runMigration(Migration migration) async {
     await _connectionPool.transaction((connection) async {
-      await migration.up(_connectionPool);
+      // 必须把绑定到事务连接的 pool 传给 migration，
+      // 否则 migration 里的语句会走连接池里的其它连接，事务形同虚设。
+      await migration.up(_ScopedConnectionPool(connection, _connectionPool.config));
     });
   }
 
   /// 运行向下迁移
   Future<void> _runDownMigration(Migration migration) async {
     await _connectionPool.transaction((connection) async {
-      await migration.down(_connectionPool);
+      await migration.down(_ScopedConnectionPool(connection, _connectionPool.config));
     });
   }
 
@@ -177,4 +193,52 @@ class MigrationRunner {
       'isUpToDate': pendingMigrations == 0,
     };
   }
+}
+
+/// 绑定到单个事务连接的连接池视图。
+///
+/// 迁移过程中的所有语句必须走同一个连接才能被事务覆盖；这里把
+/// `query/execute/insert/getConnection` 全部落到传入的连接上，
+/// `releaseConnection/close` 不真正关闭连接，避免把事务连接还给池子。
+class _ScopedConnectionPool implements DatabaseConnectionPool {
+  final DatabaseConnection _connection;
+  final DatabasePoolConfig _config;
+
+  _ScopedConnectionPool(this._connection, this._config);
+
+  @override
+  Future<DatabaseConnection> getConnection() async => _connection;
+
+  @override
+  Future<void> releaseConnection(DatabaseConnection connection) async {}
+
+  @override
+  Future<List<Map<String, dynamic>>> query(String sql, {List<dynamic> params}) {
+    return _connection.query(sql, params: params);
+  }
+
+  @override
+  Future<int> execute(String sql, {List<dynamic> params}) {
+    return _connection.execute(sql, params: params);
+  }
+
+  @override
+  Future<int> insert(String sql, {List<dynamic> params}) {
+    return _connection.insert(sql, params: params);
+  }
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(DatabaseConnection connection) callback) {
+    // 已经在事务里，直接复用当前连接
+    return callback(_connection);
+  }
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Map<String, dynamic> get poolStatus => <String, dynamic>{'type': 'scoped', 'inTransaction': true};
+
+  @override
+  DatabasePoolConfig get config => _config;
 }

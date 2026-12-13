@@ -71,6 +71,13 @@ class CsrfInterceptor implements AbstractInterceptor {
       return true;
     }
 
+    // 双提交令牌无法区分「同站不同子域」写入的 Cookie，必须再校验 Origin/Referer，
+    // 否则攻击者可从可控子域覆盖 csrf_token 后发起跨站请求。
+    if (!_isSameOriginRequest(req)) {
+      await _reject(res, 'Cross-site request blocked');
+      return false;
+    }
+
     final requestToken = req.headers.value(tokenHeader);
     final cookieToken = _readCookie(req);
 
@@ -119,7 +126,13 @@ class CsrfInterceptor implements AbstractInterceptor {
     if (tokenMaxAge > 0) {
       cookie.maxAge = tokenMaxAge ~/ 1000;
     }
-    res.cookies.add(cookie);
+    // 手动拼 Set-Cookie：当前 Dart SDK 的 Cookie 没有 sameSite 属性，
+    // 但浏览器侧必须带上 SameSite=Lax 才能阻止跨站请求自动携带该 Cookie。
+    String cookieHeader = '${cookie.name}=${cookie.value}; Path=/; SameSite=Lax';
+    if (cookie.httpOnly) cookieHeader += '; HttpOnly';
+    if (cookie.secure) cookieHeader += '; Secure';
+    if (tokenMaxAge > 0) cookieHeader += '; Max-Age=${tokenMaxAge ~/ 1000}';
+    res.headers.add(HttpHeaders.setCookieHeader, cookieHeader);
   }
 
   String _readCookie(HttpRequest req) {
@@ -129,6 +142,34 @@ class CsrfInterceptor implements AbstractInterceptor {
       }
     }
     return null;
+  }
+
+  /// 校验请求来源与 Host 同源。
+  ///
+  /// 浏览器发出的跨站请求会带 `Origin`（部分场景只有 `Referer`），
+  /// 两者都没有时视为非浏览器客户端（如服务端调用），不做限制。
+  bool _isSameOriginRequest(HttpRequest req) {
+    String host = req.headers.value(HttpHeaders.hostHeader);
+    String source = req.headers.value('origin');
+    if (source == null || source.isEmpty) {
+      source = req.headers.value('referer');
+    }
+    if (source == null || source.isEmpty) {
+      return true;
+    }
+    Uri uri = Uri.tryParse(source);
+    if (uri == null || uri.host.isEmpty) {
+      return false;
+    }
+    if (host == null || host.isEmpty) {
+      return false;
+    }
+    String hostName = host;
+    int colonIndex = host.lastIndexOf(':');
+    if (colonIndex > 0 && !host.contains(']')) {
+      hostName = host.substring(0, colonIndex);
+    }
+    return uri.host.toLowerCase() == hostName.toLowerCase();
   }
 
   Future<void> _reject(HttpResponse res, String message) async {

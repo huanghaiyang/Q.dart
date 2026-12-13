@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:Q/src/database/Repository.dart';
 import 'package:Q/src/database/DatabaseConnectionPool.dart';
+import 'package:Q/src/database/SqlFragmentValidator.dart';
 
 /// GraphQL 数据库适配层
 /// 用于连接 GraphQL 解析器和数据库操作
@@ -38,11 +39,13 @@ class GraphQLDatabaseAdapter {
         return await repository.findAll();
       case 'findWhere':
         return await repository.findWhere(
-          where: args['where'],
+          // where 只允许占位符形式（列 运算符 ?），值必须走 params；
+          // 直接传 SQL 字面量会在校验阶段被拒绝，避免 GraphQL 参数变成注入点。
+          where: SqlFragmentValidator.requireSafeWhere(args['where']),
           params: args['params'],
-          orderBy: args['orderBy'],
-          limit: args['limit'],
-          offset: args['offset'],
+          orderBy: SqlFragmentValidator.requireSafeOrderBy(args['orderBy']),
+          limit: _asInt(args['limit'], 'limit'),
+          offset: _asInt(args['offset'], 'offset'),
         );
       case 'count':
         return await repository.count(
@@ -75,8 +78,12 @@ class GraphQLDatabaseAdapter {
       case 'deleteById':
         return await repository.deleteById(args['id']);
       case 'deleteWhere':
+        // 无条件删除必须显式确认，GraphQL 参数不允许直接清表
+        if (args['where'] == null || args['where'].toString().trim().isEmpty) {
+          throw ArgumentError('deleteWhere 必须提供 where 条件，禁止通过 GraphQL 清空全表');
+        }
         return await repository.deleteWhere(
-          where: args['where'],
+          where: SqlFragmentValidator.requireSafeWhere(args['where']),
           params: args['params'],
         );
       default:
@@ -87,5 +94,20 @@ class GraphQLDatabaseAdapter {
   /// 关闭连接池
   Future<void> close() async {
     await connectionPool.close();
+  }
+
+  /// 把 GraphQL 参数转成非负整数，拒绝字符串拼接式的 limit/offset
+  int _asInt(dynamic value, String field) {
+    if (value == null) return null;
+    int parsed;
+    if (value is int) {
+      parsed = value;
+    } else if (value is String) {
+      parsed = int.tryParse(value);
+    }
+    if (parsed == null || parsed < 0) {
+      throw ArgumentError('$field 必须是非负整数');
+    }
+    return parsed;
   }
 }

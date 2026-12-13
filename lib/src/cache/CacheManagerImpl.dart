@@ -22,7 +22,7 @@ class CacheManagerImpl implements CacheManager {
   CacheManagerImpl({
     RedisClient redisClient,
     RateLimiter rateLimiter,
-    String encryptionKey = 'default_encryption_key',
+    String encryptionKey,
     bool enableSecurity = true,
     Duration defaultTtl,
     bool requireRedis = false,
@@ -32,7 +32,13 @@ class CacheManagerImpl implements CacheManager {
     _encryptionKey = encryptionKey,
     _enableSecurity = enableSecurity,
     _defaultTtl = defaultTtl ?? Duration(seconds: 300),
-    _requireRedis = requireRedis;
+    _requireRedis = requireRedis {
+    if (_enableSecurity && (_encryptionKey == null || _encryptionKey.isEmpty)) {
+      throw ArgumentError(
+          'CacheManagerImpl: 开启缓存安全（enableSecurity=true）时必须显式配置 encryptionKey，'
+          '禁止使用内置默认密钥');
+    }
+  }
 
   /// 必须使用 Redis 的构造方式：没有客户端就在启动期报错，不静默降级到内存缓存。
   /// 多实例部署时静默降级会让各实例各存一份，缓存击穿和脏读都无声发生。

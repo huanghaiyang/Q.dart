@@ -18,15 +18,27 @@ class GraphQLHandler implements HandlerAdapter {
   /// 解析器
   final GraphQLResolver _resolver;
 
+  /// 是否允许内省查询（`__schema` / `__type`）。生产环境默认关闭，
+  /// 避免未授权访问者直接拿到完整数据模型。
+  final bool allowIntrospection;
+
+  /// 单次查询允许的最大别名/字段数量，用于限制复杂度放大
+  final int maxSelections;
+
   /// 私有构造函数
-  GraphQLHandler._({GraphQLSchema schema, GraphQLResolver resolver}) : 
+  GraphQLHandler._({GraphQLSchema schema, GraphQLResolver resolver, this.allowIntrospection, this.maxSelections}) : 
     _resolver = resolver,
     executor = GraphQLExecutor(schema: schema, resolver: resolver);
 
   /// 工厂构造函数
-  factory GraphQLHandler({GraphQLSchema schema}) {
+  factory GraphQLHandler({GraphQLSchema schema, bool allowIntrospection = false, int maxSelections = 200}) {
     GraphQLResolver resolver = GraphQLResolver();
-    return GraphQLHandler._(schema: schema, resolver: resolver);
+    return GraphQLHandler._(
+      schema: schema,
+      resolver: resolver,
+      allowIntrospection: allowIntrospection,
+      maxSelections: maxSelections,
+    );
   }
 
   /// 添加字段解析器
@@ -135,13 +147,14 @@ class GraphQLHandler implements HandlerAdapter {
       await context.response.res.close();
       return context;
     } catch (e) {
-      // 处理错误
+      // 只把可安全展示的校验错误回给客户端，内部异常（SQL/驱动/反射）统一隐藏
+      String message = e is ArgumentError ? e.message.toString() : 'Internal error';
       context.response.status = HttpStatus.badRequest;
       context.response.res.headers.contentType = ContentType.json;
       context.response.res.write(jsonEncode({
         'errors': [
           {
-            'message': e.toString()
+            'message': message
           }
         ]
       }));
@@ -207,23 +220,26 @@ class GraphQLHandler implements HandlerAdapter {
     if (query.length > 100000) { // 100KB 限制
       throw ArgumentError('Query too long');
     }
-    
-    // 检查查询复杂度（简单实现，可根据需要扩展）
+
+    // 内省查询默认关闭
+    String lowerQuery = query.toLowerCase();
+    if (!allowIntrospection &&
+        (lowerQuery.contains('__schema') || lowerQuery.contains('__type'))) {
+      throw ArgumentError('Introspection is disabled');
+    }
+
+    // 检查查询深度（按忽略字符串字面量的方式统计）
     int depth = _calculateQueryDepth(query);
     if (depth > 10) {
       throw ArgumentError('Query depth too deep');
     }
-    
-    // 检查是否包含危险操作（可根据需要扩展）
-    List<String> dangerousKeywords = [
-      'DROP', 'ALTER', 'TRUNCATE', 'DELETE', 'INSERT', 'UPDATE', 'CREATE'
-    ];
-    for (var keyword in dangerousKeywords) {
-      if (query.toUpperCase().contains(keyword)) {
-        throw ArgumentError('Query contains dangerous keywords');
-      }
+
+    // 限制别名/字段选择数量，避免用别名把一次查询放大成成百上千次解析
+    int selections = _calculateSelectionCount(query);
+    if (selections > maxSelections) {
+      throw ArgumentError('Query is too complex');
     }
-    
+
     // 检查查询结构完整性
     _validateQueryStructure(query);
   }
@@ -380,22 +396,108 @@ class GraphQLHandler implements HandlerAdapter {
     return reservedKeywords.contains(name);
   }
   
-  /// 计算查询深度
+  /// 计算查询深度。
+  ///
+  /// 必须跳过字符串字面量与注释：否则攻击者在参数里塞 `"}}}}}"` 就能把
+  /// 计数器压到 0 以下，让深度限制彻底失效。
   int _calculateQueryDepth(String query) {
     int depth = 0;
     int maxDepth = 0;
-    
-    for (int i = 0; i < query.length; i++) {
-      if (query[i] == '{') {
+    int i = 0;
+    while (i < query.length) {
+      String ch = query[i];
+      if (ch == '#') {
+        while (i < query.length && query[i] != '\n') {
+          i++;
+        }
+      } else if (ch == '"') {
+        i = _skipString(query, i);
+        continue;
+      } else if (ch == '{') {
         depth++;
         if (depth > maxDepth) {
           maxDepth = depth;
         }
-      } else if (query[i] == '}') {
+      } else if (ch == '}') {
         depth--;
       }
+      i++;
     }
-    
     return maxDepth;
+  }
+
+  /// 统计选择项（字段/别名）数量：括号参数内的 `name:` 不计入。
+  int _calculateSelectionCount(String query) {
+    int count = 0;
+    int parenDepth = 0;
+    int i = 0;
+    while (i < query.length) {
+      String ch = query[i];
+      if (ch == '#') {
+        while (i < query.length && query[i] != '\n') {
+          i++;
+        }
+        i++;
+        continue;
+      }
+      if (ch == '"') {
+        i = _skipString(query, i);
+        continue;
+      }
+      if (ch == '(') {
+        parenDepth++;
+      } else if (ch == ')') {
+        if (parenDepth > 0) parenDepth--;
+      } else if (parenDepth == 0 && _isNameStart(ch)) {
+        int start = i;
+        while (i < query.length && _isNamePart(query[i])) {
+          i++;
+        }
+        int j = i;
+        while (j < query.length && (query[j] == ' ' || query[j] == '\t' || query[j] == '\r' || query[j] == '\n')) {
+          j++;
+        }
+        if (j < query.length && query[j] == ':' && i > start) {
+          count++;
+        }
+        continue;
+      }
+      i++;
+    }
+    return count;
+  }
+
+  /// 跳过字符串字面量（支持 `"""` 块字符串与反斜杠转义），返回结束引号后的下标。
+  int _skipString(String query, int start) {
+    bool block = start + 2 < query.length && query[start + 1] == '"' && query[start + 2] == '"';
+    int i = start + (block ? 3 : 1);
+    while (i < query.length) {
+      if (block) {
+        if (query[i] == '"' && i + 2 < query.length && query[i + 1] == '"' && query[i + 2] == '"') {
+          return i + 3;
+        }
+        i++;
+      } else {
+        if (query[i] == '\\') {
+          i += 2;
+          continue;
+        }
+        if (query[i] == '"') {
+          return i + 1;
+        }
+        i++;
+      }
+    }
+    return i;
+  }
+
+  bool _isNameStart(String ch) {
+    int code = ch.codeUnitAt(0);
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch == '_';
+  }
+
+  bool _isNamePart(String ch) {
+    int code = ch.codeUnitAt(0);
+    return _isNameStart(ch) || (code >= 48 && code <= 57);
   }
 }

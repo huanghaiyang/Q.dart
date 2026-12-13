@@ -91,7 +91,7 @@ abstract class Application extends CloseableAware
   void webSocket(String path, WebSocketConnectHandler handler);
 
   /// 注册 OpenAPI 文档端点（默认 `GET /openapi.json`）
-  void enableOpenApi({String path, Map<String, dynamic> info, List<Map<String, dynamic>> servers});
+  void enableOpenApi({String path, Map<String, dynamic> info, List<Map<String, dynamic>> servers, String accessToken});
 
   dynamic getDelegate(Type delegateType);
 
@@ -533,12 +533,14 @@ class _Application implements Application, MiddlewareAware<Middleware> {
     String metricsPath = '/metrics',
     bool exposeMetrics = true,
     Map<String, Future<bool> Function()> checks = const <String, Future<bool> Function()>{},
+    String accessToken,
   }) {
     ObservabilityHandler.instance(
       healthPath: healthPath,
       metricsPath: metricsPath,
       exposeMetrics: exposeMetrics,
       checks: checks,
+      accessToken: accessToken,
     ).register(this);
   }
 
@@ -550,8 +552,21 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   // 注册 OpenAPI 文档端点
   @override
-  void enableOpenApi({String path = '/openapi.json', Map<String, dynamic> info, List<Map<String, dynamic>> servers}) {
+  void enableOpenApi({String path = '/openapi.json', Map<String, dynamic> info, List<Map<String, dynamic>> servers, String accessToken}) {
     this.get(path, (Context context, [HttpRequest req, HttpResponse res]) async {
+      // 文档会暴露全部路由、参数与数据模型，生产环境应加 token 或交给鉴权中间件
+      if (accessToken != null && accessToken.isNotEmpty) {
+        String provided = req == null ? null : req.headers.value(HttpHeaders.authorizationHeader);
+        if (provided != null && provided.toLowerCase().startsWith('bearer ')) {
+          provided = provided.substring(7).trim();
+        }
+        if (provided == null || !SecurityUtils.secureCompare(provided, accessToken)) {
+          if (context != null && context.response != null) {
+            context.response.statusCode = HttpStatus.unauthorized;
+          }
+          return <String, dynamic>{'status': HttpStatus.unauthorized, 'error': 'Unauthorized'};
+        }
+      }
       return OpenApiGenerator.generate(
         this.routers,
         info: info,

@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:Q/src/aware/InterceptorContext.dart';
-import 'package:Q/src/exception/UnSupportedRequestContentTypeException.dart';
 import 'package:Q/src/helpers/UnSupportedContentTypeHelper.dart';
 import 'package:Q/src/interceptor/AbstractInterceptor.dart';
 import 'package:Q/src/views/UnSupportedContentTypeView.dart';
@@ -19,8 +18,13 @@ class UnSupportedContentTypeInterceptor implements AbstractInterceptor {
   Future<bool> preHandle(HttpRequest req, HttpResponse res, InterceptorContext interceptorContext) async {
     bool passed = await UnSupportedContentTypeHelper.checkSupported(req);
     if (!passed) {
-      res.write(UnSupportedContentTypeView().toRaw(req, res, extra: {'unSupported': req.headers.contentType.mimeType}));
-      throw UnSupportedRequestContentTypeException(contentType: req.headers.contentType);
+      // 由拦截器链统一收尾：这里只写状态码与内容并返回 false，
+      // 不要再先写响应体再抛异常，否则 415 会被后续默认错误处理覆盖成 500。
+      String mimeType = req.headers.contentType == null ? 'unknown' : req.headers.contentType.mimeType;
+      res.statusCode = HttpStatus.unsupportedMediaType;
+      res.headers.contentType = ContentType.text;
+      res.write(UnSupportedContentTypeView().toRaw(req, res, extra: {'unSupported': mimeType}));
+      return false;
     }
     return passed;
   }

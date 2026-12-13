@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:Q/src/aware/InterceptorContext.dart';
@@ -129,7 +130,12 @@ class XssInterceptor implements AbstractInterceptor {
   Future<void> _reject(HttpResponse res, String message) async {
     res.statusCode = HttpStatus.badRequest;
     res.headers.contentType = ContentType.json;
-    res.write('{"status":400,"error":"Bad Request","message":"$message"}');
+    // 用 jsonEncode 序列化：参数名/头名来自请求，直接拼字符串会破坏 JSON
+    res.write(jsonEncode({
+      'status': HttpStatus.badRequest,
+      'error': 'Bad Request',
+      'message': message,
+    }));
     await res.close();
   }
 }

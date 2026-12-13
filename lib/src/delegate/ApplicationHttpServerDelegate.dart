@@ -192,7 +192,19 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       return true;
     }
     if (this.application.applicationContext.currentStage == ApplicationStage.RUNNING) {
-      // WebSocket 升级：命中端点就直接接管，不进入拦截器/中间件/路由。
+      // WebSocket 升级：先跑一遍拦截器链（认证/CSRF/安全头等），
+      // 否则注册过的 /ws/* 端点会完全绕过登录与权限校验。
+      // 拦截器拒绝（401/403 等）时已经写完响应，直接结束，不再升级。
+      if (WebSocketTransformer.isUpgradeRequest(req) &&
+          WebSocketRegistry.instance.match(req.uri.path) != null) {
+        HttpRequestInterceptorState wsInterceptorState = HttpRequestInterceptorState();
+        bool wsAllowed = await this.application.httpRequestInterceptorChain
+            .applyPreHandle(req, req.response, wsInterceptorState);
+        if (!wsAllowed) {
+          return true;
+        }
+      }
+      // 命中端点就直接接管，不进入中间件/路由。
       // 必须在 stopwatch/try 之前处理：升级后的 response 已经交给 socket，
       // 再走 finally 的 makeSureResponseRelease 会去关一个已 detach 的响应。
       if (await WebSocketRegistry.instance.handle(req)) {
