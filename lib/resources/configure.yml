@@ -113,3 +113,5 @@ server:
   sessionTimeout: 30<int>
   connectionTimeout: 30<int>
   maxConcurrentConnections: 1000<int>
+  # 单个请求体上限，支持 10485760 或 "10mb"/"512kb" 写法，超出返回 413
+  maxRequestBodySize: 10mb<string>

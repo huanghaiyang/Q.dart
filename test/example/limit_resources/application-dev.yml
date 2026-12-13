@@ -1,0 +1,18 @@
+# dev 环境同样压到 1KB
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+  maxRequestBodySize: 1kb<string>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

@@ -121,11 +121,24 @@ app.onException((HttpRequest req, HttpResponse res, dynamic error, StackTrace st
 |---|---|---|
 | 路径不存在 | `404` | 交给 `handlers[404]` |
 | 路径存在但方法不支持 | `405` | 带 `Allow: POST` 这样的允许方法列表 |
+| 请求体超过上限 | `413` | 带 `Connection: close`，声明了 `Content-Length` 时在入口就拒绝 |
 | 并发已满且排队超时 | `503` | 带 `Retry-After: 1`，是可重试信号 |
 | 处理超时（`Router.timeout`） | `504` | |
 | 未捕获异常 | `500` | 走全局异常处理器 |
 
-连接池容量由 `server.maxConcurrentConnections` 控制，排队时长由 `server.connectionTimeout`（秒）控制。
+连接池容量由 `server.maxConcurrentConnections` 控制，排队时长由 `server.connectionTimeout`（秒）控制，
+单请求体上限由 `server.maxRequestBodySize` 控制（默认 `10mb`，可写 `10485760`、`512kb`）：
+
+```yaml
+server:
+  maxConcurrentConnections: 1000<int>
+  connectionTimeout: 30<int>
+  maxRequestBodySize: 10mb<string>
+```
+
+> 注意：JSON / 表单 / 文本请求体在创建上下文时就被 resolver 读完并放进 `Request.data`，
+> 处理器里不要再直接 `req.toList()`（单订阅流会抛 `Stream has already been listened to`），
+> 需要请求体请用 `@Body()` 参数或 `context.request.data`。需要放大上传体积时同时调大 `maxRequestBodySize`。
 
 ### 4. 中间件与写前处理器
 
@@ -171,6 +184,7 @@ class AuthMiddleware extends MiddlewareAdapter {
 dart test/extension_verify.dart   # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
 dart test/middleware_verify.dart  # 限流 429 与短路语义
 dart test/overload_verify.dart    # 并发打满连接池 -> 503 + Retry-After
+dart test/body_limit_verify.dart  # 请求体超限 -> 413（含 chunked）
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`。

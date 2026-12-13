@@ -10,7 +10,7 @@ import 'package:Q/src/multipart/MultipartValueMap.dart';
 import 'package:Q/src/query/MultipartFile.dart';
 import 'package:Q/src/query/Value.dart';
 import 'package:Q/src/resolver/AbstractResolver.dart';
-import 'package:Q/src/utils/ListUtil.dart';
+import 'package:Q/src/utils/RequestUtil.dart';
 
 class MultipartResolver implements AbstractResolver {
   MultipartResolver._();
@@ -31,7 +31,8 @@ class MultipartResolver implements AbstractResolver {
   // int i0, 13表示换行
   @override
   Future<Request> resolve(HttpRequest req) async {
-    List<int> requestData = concat(await req.toList());
+    // 走统一入口：既套用 server.maxRequestBodySize 上限，又能在超限时返回 413
+    List<int> requestData = await RequestUtil.getRequestBodyBytes(req);
     MultipartConfigure multipartConfigure = Application.getApplicationContext().configuration.multipartConfigure;
 
     MultipartValueMap data = await transform(req, requestData, fixNameSuffixIfArray: multipartConfigure.fixNameSuffixIfArray);

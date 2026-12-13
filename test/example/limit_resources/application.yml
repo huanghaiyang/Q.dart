@@ -1,0 +1,18 @@
+# 请求体上限校验专用配置：1KB 上限，方便构造超限请求。
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+  maxRequestBodySize: 1kb<string>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:Q/src/Request.dart';
@@ -62,6 +63,15 @@ class MockHttpRequest implements HttpRequest {
   @override
   Future<List<Uint8List>> toList() async {
     return body.map((list) => Uint8List.fromList(list)).toList();
+  }
+
+  /// 真实 `HttpRequest` 是单订阅流，请求体读取走 `listen`；
+  /// mock 也要实现它，否则流式读取直接抛 `NoSuchMethodError`。
+  @override
+  StreamSubscription<Uint8List> listen(void Function(Uint8List event) onData,
+      {Function onError, void Function() onDone, bool cancelOnError}) {
+    return Stream<Uint8List>.fromIterable(body.map((list) => Uint8List.fromList(list)))
+        .listen(onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError);
   }
 }
 

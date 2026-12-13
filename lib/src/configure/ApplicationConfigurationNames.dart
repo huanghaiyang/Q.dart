@@ -12,6 +12,7 @@ final String APPLICATION_REQUEST_ALLOWED_CREDENTIALS = 'application.configuratio
 final String APPLICATION_REQUEST_MAX_AGE = 'application.configuration.request.maxAge';
 final String APPLICATION_REQUEST_PREFETCH_STRATEGY = 'application.configuration.request.prefetchStrategy';
 final String APPLICATION_MULTIPART_MAX_FILE_UPLOAD_SIZE = 'application.configuration.request.multipart.maxFileUploadSize';
+const String SERVER_MAX_REQUEST_BODY_SIZE = 'server.maxRequestBodySize';
 final String APPLICATION_MULTIPART_FIX_NAME_SUFFIX_IF_ARRAY = 'application.configuration.request.multipart.fixNameSuffixIfArray';
 final String APPLICATION_MULTIPART_DEFAULT_UPLOAD_TEMP_DIR_PATH = 'application.configuration.request.multipart.defaultUploadTempDirPath';
 final String APPLICATION_RESPONSE_DEFAULT_PRODUCED_TYPE = 'application.configuration.response.defaultProducedType';

@@ -16,6 +16,7 @@ import 'package:Q/src/delegate/AbstractDelegate.dart';
 import 'package:Q/src/delegate/ApplicationLifecycleDelegate.dart';
 import 'package:Q/src/delegate/HttpRequestLifecycleDelegate.dart';
 import 'package:Q/src/exception/ConnectionPoolTimeoutException.dart';
+import 'package:Q/src/exception/PayloadTooLargeException.dart';
 import 'package:Q/src/exception/RouterNotFoundException.dart';
 import 'package:Q/src/handler/ErrorHandler.dart';
 import 'package:Q/src/handler/StaticResourceHandler.dart';
@@ -147,6 +148,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       Context context;
 
       try {
+        // 请求体超限直接拒绝：不进入拦截器/中间件/路由，避免把大包读进内存
+        if (await this._rejectOversizedBody(req, res)) {
+          return true;
+        }
         // 处理拦截
         bool suspend = await this.application.httpRequestInterceptorChain.applyPreHandle(req, res, interceptorState);
         
@@ -184,6 +189,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         } catch (flushError) {
           print('Error flushing response: $flushError');
         }
+      } on PayloadTooLargeException catch (e, s) {
+        print('PayloadTooLargeException: $e');
+        await this._writeErrorToResponse(res, HttpStatus.requestEntityTooLarge, 'Payload Too Large',
+            headers: {'Connection': 'close'});
       } catch (e, s) {
         // 统一交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
         await ErrorHandler.instance().handle(req, res, e, s);
@@ -280,12 +289,21 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
     return context;
   }
 
-  /// 直接把一个错误写进响应（用于框架层面的语义错误，例如 405 / 503）。
+  /// 直接把一个错误写进响应（用于框架层面的语义错误，例如 405 / 413 / 503）。
   Future<dynamic> _writeErrorResponse(Context context, int status, String message,
       {Map<String, String> headers}) async {
     HttpResponse res = context?.response?.res;
     if (res == null) return null;
     if (context.response.committed) return res;
+    await this._writeErrorToResponse(res, status, message, headers: headers);
+    context.response.committed = true;
+    return res;
+  }
+
+  /// 写入错误响应（不依赖上下文，供请求入口阶段使用）。
+  Future<dynamic> _writeErrorToResponse(HttpResponse res, int status, String message,
+      {Map<String, String> headers}) async {
+    if (res == null) return null;
     try {
       res.statusCode = status;
       res.headers.contentType = ContentType.json;
@@ -295,12 +313,24 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         });
       }
       res.write(jsonEncode({'status': status, 'error': message}));
-      context.response.committed = true;
     } catch (e) {
       // 响应可能已写出头部，此时只能放弃
       print('Error writing $status response: $e');
     }
     return res;
+  }
+
+  /// 按 `Content-Length` 预检请求体大小，超限时直接写 `413`。
+  ///
+  /// 返回 `true` 表示请求已被拒绝，调用方不应继续处理。
+  Future<bool> _rejectOversizedBody(HttpRequest req, HttpResponse res) async {
+    int limit = this.application.applicationContext.configuration.serverConfigure?.maxRequestBodySize;
+    if (limit == null || limit <= 0) return false;
+    int declaredLength = req.contentLength;
+    if (declaredLength == null || declaredLength <= limit) return false;
+    await this._writeErrorToResponse(res, HttpStatus.requestEntityTooLarge, 'Payload Too Large',
+        headers: {'Connection': 'close'});
+    return true;
   }
 
   // 路由处理，响应请求
@@ -332,6 +362,11 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       print('Stack trace: $s');
       await this._writeErrorResponse(
           context, HttpStatus.serviceUnavailable, 'Service Unavailable', headers: {'Retry-After': '1'});
+    } on PayloadTooLargeException catch (e, s) {
+      // 路由处理过程中才读到完整请求体（分块传输），超出上限时同样返回 413
+      print('Router handling PayloadTooLargeException: $e');
+      await this._writeErrorResponse(context, HttpStatus.requestEntityTooLarge, 'Payload Too Large',
+          headers: {'Connection': 'close'});
     } on TimeoutException catch (e, s) {
       print('Router handling TimeoutException: $e');
       print('Stack trace: $s');

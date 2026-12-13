@@ -1,5 +1,10 @@
 ## 1.1.0
 
+- 新增请求体上限：`server.maxRequestBodySize`（默认 `10mb`，支持 `10485760` / `512kb` 写法），入口按 `Content-Length` 快速拒绝，流式读取按累计字节兜住 chunked，统一返回 `413` + `Connection: close`
+- 新增 `PayloadTooLargeException`；`RequestUtil.getRequestBodyBytes/String` 支持 `maxBytes`，超限时继续把剩余字节读掉再抛，避免半读连接被复用导致客户端「响应头之前连接被关闭」
+- `MultipartFormDataResolver` 改走 `RequestUtil`，multipart 也受统一上限约束
+- 修复 `HttpPrefetchInterceptor` 与 `CorsInterceptor` 重复应答：裸 `OPTIONS` 统一由 `CorsConfigure` 出图、状态码统一 `204`
+- 修复 `resolver_test` 的 `MockHttpRequest` 未实现 `listen`，流式读取请求体会抛 `NoSuchMethodError`（补齐单订阅流语义）
 - 静态资源支持 `Range`：单段 `bytes=a-b` / `a-` / `-n`，返回 `206` + `Content-Range`，越界 `416`，`If-Range` 不符时回落 `200`；统一输出 `Accept-Ranges: bytes`
 - 新增 `StaticResourceHelper.resolveRange` / `ifRangeMatches` 与 `RangeResult`
 - 修复连接池超时被当成 `500`：新增 `ConnectionPoolTimeoutException`，服务器映射为 `503` + `Retry-After`
