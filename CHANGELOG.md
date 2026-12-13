@@ -1,3 +1,18 @@
+## 1.1.8
+
+- 新增架构层：`lib/src/container`（IoC/DI 容器）、`lib/src/event`（事件总线）、`lib/src/module`（模块系统），约 2000 行
+- `DefaultBeanContainer`：注册即创建单例、原型不预热、类型/名称/名称+类型三种取法、父子容器、`@Primary` → 精确类型 → 唯一 的候选决策、`@PostConstruct` / `@PreDestroy` 逆序生命周期
+- 循环依赖抛 `CircularDependencyException` 并带链路；候选不唯一抛 `NoUniqueBeanException`；缺 Bean 抛 `NoSuchBeanException`
+- 新增组件扫描 `ComponentScanner`：`@Component` / `@Service` / `@Repository` / `@Controller` / `@BeanComponentScope` / `@Primary` / `@Order`，只实现一个接口时自动把接口作为对外类型
+- 新增 `ReflectiveBeanFactory`：构造器注入（`@Autowired` 优先）+ 字段注入（`@Autowired` / `@Qualifier`）+ `@ConfigValue` 配置注入，支持参数名提示兜底
+- 新增 `TypeConverter`：String/int/double/num/bool/Duration/List/Set/Map/enum，`500ms`/`5s`/`2m`/`1h`/`1d` 时长解析，转换失败给出可选值与定位信息
+- 新增 `EventBus`：同步分发（发布后断言副作用不竞态）、监听器异常隔离并聚合为 `EventDispatchException`、`subscribeOnce`、句柄取消订阅
+- 新增 `ModuleRegistry`：依赖拓扑排序、环检测、条件装配、启动失败回滚已启动模块、逆序停止
+- `Application` 接线：`beanContainer` / `eventBus` / `moduleRegistry` / `setProperty` / `getBean` / `registerBean` / `publishEvent` / `registerModule` / `scanComponents` / `onReady`
+- `Application.close()` 顺序固定为：关闭事件 → 停模块 → 停服务器 → 销毁 Bean → 关事件总线
+- 修复 `MapPropertyResolver` 不支持 `a.b.c` 点号路径（嵌套配置读不到，只能读扁平键）
+- 修复 `registerDefinition` 对原型作用域也预热实例，导致构造器副作用多执行一次
+- 新增 `test/container_test.dart`（25 项）、`component_scanner_test.dart`（10 项）、`event_bus_test.dart`（11 项）、`module_registry_test.dart`（15 项）、`type_converter_test.dart`（16 项）与 `test/container_verify.dart`
 ## 1.1.7
 
 - 修复 `https.enabled: true` 完全不生效：`Application.listen()` 以前无条件 `HttpServer.bind()`，配了证书也在跑明文

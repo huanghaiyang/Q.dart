@@ -1,9 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:mirrors';
 
 import 'package:Q/Q.dart';
 import 'package:Q/src/Middleware.dart';
 import 'package:Q/src/aware/MiddlewareAware.dart';
+import 'package:Q/src/container/BeanDefinition.dart';
+import 'package:Q/src/container/ComponentScanner.dart';
+import 'package:Q/src/container/DefaultBeanContainer.dart';
+import 'package:Q/src/container/PropertyResolver.dart';
+import 'package:Q/src/event/ApplicationEvent.dart';
+import 'package:Q/src/event/EventBus.dart';
+import 'package:Q/src/module/ModuleDefinition.dart';
+import 'package:Q/src/module/ModuleRegistry.dart';
 
 abstract class Application extends CloseableAware
     with
@@ -89,6 +98,36 @@ abstract class Application extends CloseableAware
   void init();
   
   void registerBlueprint(Blueprint blueprint);
+
+  /// 应用级 IoC 容器（首次访问时创建）
+  DefaultBeanContainer get beanContainer;
+
+  /// 应用级事件总线
+  EventBus get eventBus;
+
+  /// 模块注册表
+  ModuleRegistry get moduleRegistry;
+
+  /// 设置一个配置属性，供 `@ConfigValue` 注入
+  void setProperty(String key, dynamic value);
+
+  /// 从容器取 Bean（`String` 名称或 `Type` 类型）
+  dynamic getBean(dynamic key, {bool required = true});
+
+  /// 注册现成实例到容器
+  void registerBean(dynamic instance, {String name, Type type, bool primary, int order});
+
+  /// 发布事件
+  void publishEvent(ApplicationEvent event);
+
+  /// 注册模块
+  void registerModule(ModuleDefinition module);
+
+  /// 扫描给定库中的组件并注册（不启动模块）
+  List<BeanDefinition> scanComponents(List<LibraryMirror> libraries);
+
+  /// 注册「初始化完成」回调（按注册顺序在 init 末尾同步执行）
+  void onReady(void Function() callback);
 }
 
 class _Application implements Application, MiddlewareAware<Middleware> {
@@ -164,6 +203,102 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   ApplicationArgumentsParsedDelegate applicationArgumentsParsedDelegate;
 
+  // ---- 架构层：容器 / 事件 / 模块 ----
+  DefaultBeanContainer beanContainer_;
+
+  EventBus eventBus_;
+
+  ModuleRegistry moduleRegistry_;
+
+  ComponentScanner componentScanner_;
+
+  /// `@ConfigValue` 的数据源；应用层显式 setProperty 写入这里
+  final Map<String, dynamic> properties_ = <String, dynamic>{};
+
+  final List<void Function()> readyCallbacks_ = <void Function()>[];
+
+  @override
+  DefaultBeanContainer get beanContainer {
+    if (beanContainer_ == null) {
+      beanContainer_ = DefaultBeanContainer(propertyResolver: MapPropertyResolver(properties_));
+    }
+    return beanContainer_;
+  }
+
+  @override
+  EventBus get eventBus {
+    if (eventBus_ == null) {
+      eventBus_ = EventBus();
+    }
+    return eventBus_;
+  }
+
+  @override
+  ModuleRegistry get moduleRegistry {
+    if (moduleRegistry_ == null) {
+      componentScanner_ ??= ComponentScanner();
+      moduleRegistry_ = ModuleRegistry(
+        container: beanContainer,
+        scanner: componentScanner_,
+        eventBus: eventBus,
+      );
+    }
+    return moduleRegistry_;
+  }
+
+  @override
+  void setProperty(String key, dynamic value) {
+    if (key == null || key.isEmpty) {
+      return;
+    }
+    properties_[key] = value;
+  }
+
+  @override
+  dynamic getBean(dynamic key, {bool required = true}) {
+    return beanContainer.getBean(key, required: required);
+  }
+
+  @override
+  void registerBean(dynamic instance, {String name, Type type, bool primary, int order}) {
+    beanContainer.registerBeanInstance(
+      instance,
+      name: name,
+      type: type,
+      primary: primary == true,
+      order: order ?? 0,
+    );
+  }
+
+  @override
+  void publishEvent(ApplicationEvent event) {
+    eventBus.publish(event);
+  }
+
+  @override
+  void registerModule(ModuleDefinition module) {
+    moduleRegistry.register(module);
+  }
+
+  @override
+  List<BeanDefinition> scanComponents(List<LibraryMirror> libraries) {
+    componentScanner_ ??= ComponentScanner();
+    List<BeanDefinition> definitions = componentScanner_.scanLibraries(libraries);
+    for (BeanDefinition definition in definitions) {
+      if (!beanContainer.containsBean(definition.name)) {
+        beanContainer.registerDefinition(definition);
+      }
+    }
+    return definitions;
+  }
+
+  @override
+  void onReady(void Function() callback) {
+    if (callback != null) {
+      readyCallbacks_.add(callback);
+    }
+  }
+
   @override
   Future<void> init() async {
     // 保存现有的监听器（init 可能被多次调用，注册过的监听器不能丢）
@@ -207,6 +342,19 @@ class _Application implements Application, MiddlewareAware<Middleware> {
     applicationInterceptorRegistryDelegate = ApplicationInterceptorRegistryDelegate(this);
 
     await this.applicationInitializer_.init();
+
+    // 初始化完成：先跑注册的回调，再广播就绪事件。
+    // 回调异常不阻断启动，但要能看到是哪一个失败
+    for (void Function() callback in readyCallbacks_) {
+      try {
+        callback();
+      } catch (e, stack) {
+        print('onReady 回调执行失败：$e\n$stack');
+      }
+    }
+    if (eventBus_ != null) {
+      eventBus_.publishQuietly(ApplicationReadyEvent(source: this));
+    }
   }
 
   // ip/端口监听
@@ -486,8 +634,31 @@ class _Application implements Application, MiddlewareAware<Middleware> {
 
   @override
   /// 关闭应用；[drainTimeout] 为等待在途请求结束的最长时间
-  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) =>
-      applicationClosableDelegate.close(drainTimeout: drainTimeout);
+  ///
+  /// 顺序：广播关闭事件 → 停模块（逆序，先让业务停手）→ 停服务器并等
+  /// 在途请求 → 销毁 Bean（逆序 @PreDestroy）→ 关事件总线。
+  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) async {
+    if (eventBus_ != null) {
+      eventBus_.publishQuietly(ApplicationShutdownEvent(source: this));
+    }
+    if (moduleRegistry_ != null) {
+      moduleRegistry_.stopAll();
+    }
+
+    dynamic result;
+    if (applicationClosableDelegate != null) {
+      result = await applicationClosableDelegate.close(drainTimeout: drainTimeout);
+    }
+
+    if (beanContainer_ != null) {
+      beanContainer_.close();
+    }
+    if (eventBus_ != null) {
+      eventBus_.publishQuietly(ContainerClosedEvent(source: this));
+      eventBus_.close();
+    }
+    return result;
+  }
 
   @override
   void route(Router t) {

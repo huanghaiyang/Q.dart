@@ -350,9 +350,69 @@ await db.close();
 - 默认开启 `PRAGMA foreign_keys` 与 `busy_timeout`；打开失败抛 `DatabaseException`（带排查指引），SQL 自身错误保留驱动异常
 - `SqliteConnection` 已从 `package:Q/Q.dart` 导出（此前被注释掉，包外无法使用）
 
-### 15. 验证
+### 15. 依赖注入与模块化
 
-仓库带十三份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+框架自带一套基于 `dart:mirrors` 的轻量 IoC 容器、事件总线与模块系统，不需要额外依赖。
+
+```dart
+@Service()
+class UserService {
+  final UserRepository repository;
+
+  @ConfigValue('app.user.prefix:user-')
+  String prefix;
+
+  UserService(this.repository);      // 构造器注入
+
+  @PostConstruct()
+  void init() { /* 依赖都就绪后执行 */ }
+
+  @PreDestroy()
+  void dispose() { /* 容器关闭时逆序执行 */ }
+}
+
+@Service('userRepository')
+class UserRepositoryImpl implements UserRepository { /* ... */ }
+```
+
+```dart
+Application application = await ApplicationBootstrap.run(args);
+
+// 组件扫描：把库里带 @Component/@Service/@Repository/@Controller 的类注册进容器
+application.scanComponents(<LibraryMirror>[reflectLibrary().first]);
+
+// 也可以手动注册 / 取用
+application.registerBean(UserService(application.getBean(UserRepository)), name: 'userService');
+UserService userService = application.getBean(UserService);
+
+// 事件总线：同步分发、异常隔离
+application.eventBus.subscribe(ApplicationReadyEvent, (ApplicationEvent event) {
+  print('ready at ${event.timestamp}');
+});
+application.onReady(() => print('初始化完成'));
+
+// 模块：依赖拓扑排序 + 条件装配 + 逆序停止
+application.registerModule(ModuleDefinition(
+  name: 'user',
+  requires: <String>['database'],
+  components: <Type>[UserService, UserRepositoryImpl],
+  condition: () => application.getProperty('feature.user') != null,
+));
+application.moduleRegistry.startAll();
+```
+
+容器行为约定：
+
+- **同名多候选**按 `@Primary` → 精确类型 → 名称 决策，仍不唯一抛 `NoUniqueBeanException`，不会随便挑一个
+- **循环依赖**抛 `CircularDependencyException` 并带完整链路，不做「提前暴露半成品」兜底
+- **单例注册即创建**（错误在启动期暴露）；**原型注册不预热**，每次 `getBean` 新建
+- **构造器注入**取带 `@Autowired` 的构造器，否则唯一的公开构造器；字段注入支持 `@Autowired` / `@Qualifier` / `@ConfigValue`
+- `@ConfigValue('key:default')` 支持点号路径下钻与冒号默认值，转换失败抛 `TypeConversionException` 而不是塞错误类型
+- `Application.close()` 的顺序：广播关闭事件 → 停模块（逆序）→ 停服务器并等在途请求 → 销毁 Bean（逆序 `@PreDestroy`）→ 关事件总线
+
+### 16. 验证
+
+仓库带十四份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
 dart test/extension_verify.dart      # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
@@ -368,13 +428,17 @@ dart test/blueprint_middleware_verify.dart  # 分组中间件短路与顺序
 dart test/sqlite_verify.dart         # 内存库/文件库 CRUD、事务、外键、错误转换
 dart test/https_verify.dart          # TLS 真实生效、明文被拒、坏证书启动失败
 dart test/xss_body_verify.dart       # 请求体 XSS 400、嵌套路径、误判回归
+dart test/container_verify.dart      # 容器装配 / 扫描 / 事件 / 模块启停 / 循环依赖
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
 CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`，
 校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`，OpenAPI 转换规则见 `test/openapi_test.dart`，
 分组中间件见 `test/blueprint_test.dart`，SQLite 与 HTTPS 配置见 `test/sqlite_test.dart` / `test/https_test.dart`，
-请求体 XSS 见 `test/xss_body_test.dart`，配置列表解析见 `test/configure_util_test.dart`。
+请求体 XSS 见 `test/xss_body_test.dart`，配置列表解析见 `test/configure_util_test.dart`，
+容器与组件扫描见 `test/container_test.dart` / `test/component_scanner_test.dart`，
+事件总线见 `test/event_bus_test.dart`，模块系统见 `test/module_registry_test.dart`，
+配置类型转换见 `test/type_converter_test.dart`。
 
 ## 文档
 

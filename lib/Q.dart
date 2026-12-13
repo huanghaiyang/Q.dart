@@ -75,3 +75,6 @@ export 'src/websocket/WebSocketRegistry.dart';
 export 'src/database/Database.dart';
 export 'src/security/Security.dart';
 export 'src/graphql/GraphQL.dart';
+export 'src/container/Container.dart';
+export 'src/event/Event.dart';
+export 'src/module/Module.dart';
