@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:Q/Q.dart';
-import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart' as dio;
 import 'package:test/test.dart';
 import 'TestHelper.dart';
@@ -235,3 +234,4 @@ void main() {
     });
   });
 }
+

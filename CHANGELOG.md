@@ -1,3 +1,11 @@
+## 1.1.9
+
+- 修复依赖安全公告（dev 依赖，仅测试使用）
+  - `dio` 3.0.10 → 5.4.3+1：修复 HTTP method 字符串的 CRLF 注入（GHSA-9324-jv53-9cc8 / GHSA-jwpw-q68h-r678，high）
+  - `http` 0.12.2 → 0.13.5：修复请求头注入（GHSA-4rgh-jx4f-qfcq，moderate）
+- 移除 `cookie_jar`：`test/router_test.dart` 里只有 import、没有任何使用，且 1.x 绑定 dio 3
+- 说明：库本身仍兼容 SDK 2.2；`dio`/`http` 的修复版本要求 Dart 2.15，因此跑测试的工具链需要 2.15+（当前 `D:\dart-sdk` 为 2.15.1）
+- 验证：全量单测 301 项通过，`dart analyze lib test` 0 error / 0 warning
 ## 1.1.8
 
 - 新增架构层：`lib/src/container`（IoC/DI 容器）、`lib/src/event`（事件总线）、`lib/src/module`（模块系统），约 2000 行
@@ -131,3 +139,4 @@
 ## 1.0.0
 
 - Initial version, created by Stagehand
+

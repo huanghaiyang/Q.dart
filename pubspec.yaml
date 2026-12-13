@@ -22,6 +22,10 @@ dependencies:
 dev_dependencies:
   pedantic: ^1.0.0
   test: ^1.0.0
-  dio: ^3.0.10
-  cookie_jar: ^1.0.1
-  http: ^0.12.0
+  # 这两个只在测试里用，但必须 >= 修复安全公告的版本：
+  #   dio  < 5.0.0  CRLF 注入（GHSA-9324-jv53-9cc8 / GHSA-jwpw-q68h-r678，high）
+  #   http < 0.13.3 请求头注入（GHSA-4rgh-jx4f-qfcq，moderate）
+  # 它们要求 Dart >= 2.15：库本身仍兼容 SDK 2.2，跑测试需要 2.15+。
+  dio: ^5.0.0
+  http: ^0.13.3
+
