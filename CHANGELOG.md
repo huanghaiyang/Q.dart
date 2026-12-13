@@ -1,3 +1,11 @@
+## 1.1.5
+
+- 新增 OpenAPI 3.0 文档生成：`Application.enableOpenApi()` 注册 `GET /openapi.json`
+- 路由 `/users/:id` 自动转成 `/users/{id}`，路径参数落到 `parameters`（`in: path`、`required: true`）
+- 同一路径的多个方法合并进同一个 pathItem；`operationId` 取路由名，缺省按方法与路径生成
+- 支持自定义 `info`、`servers`；文档在请求时生成，后注册的路由也会出现在文档里
+- 新增 `test/openapi_test.dart`（6 项）、`test/openapi_verify.dart`（18 项）与 `test/example/openapi_resources`
+
 ## 1.1.4
 
 - 新增 WebSocket 支持：`Application.webSocket(path, handler)`，支持 `/ws` 精确匹配与 `/ws/*` 前缀匹配

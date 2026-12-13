@@ -1,0 +1,17 @@
+# 同 application.yml
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

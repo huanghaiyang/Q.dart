@@ -81,6 +81,9 @@ abstract class Application extends CloseableAware
   /// 注册 WebSocket 端点（支持 `/ws` 精确匹配与 `/ws/*` 前缀匹配）
   void webSocket(String path, WebSocketConnectHandler handler);
 
+  /// 注册 OpenAPI 文档端点（默认 `GET /openapi.json`）
+  void enableOpenApi({String path, Map<String, dynamic> info, List<Map<String, dynamic>> servers});
+
   dynamic getDelegate(Type delegateType);
 
   void init();
@@ -395,6 +398,18 @@ class _Application implements Application, MiddlewareAware<Middleware> {
   @override
   void webSocket(String path, WebSocketConnectHandler handler) {
     WebSocketRegistry.instance.register(path, handler);
+  }
+
+  // 注册 OpenAPI 文档端点
+  @override
+  void enableOpenApi({String path = '/openapi.json', Map<String, dynamic> info, List<Map<String, dynamic>> servers}) {
+    this.get(path, (Context context, [HttpRequest req, HttpResponse res]) async {
+      return OpenApiGenerator.generate(
+        this.routers,
+        info: info,
+        servers: servers,
+      );
+    });
   }
 
   @override

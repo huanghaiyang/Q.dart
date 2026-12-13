@@ -1,0 +1,17 @@
+# 可观测性校验专用配置：关闭 https / CSRF / XSS，避免干扰指标统计
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

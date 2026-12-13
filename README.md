@@ -265,9 +265,23 @@ app.webSocket('/ws/*', (WebSocket socket, HttpRequest request) async {   // 前�
 - 升级成功后的连接不进入拦截器/中间件/路由，生命周期由回调负责
 - 回调异常只关闭当前连接，服务器继续服务其它请求
 
-### 10. 验证
+### 10. OpenAPI 文档
 
-仓库带八份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+```dart
+app.enableOpenApi(
+  path: '/openapi.json',
+  info: {'title': 'Q.dart API', 'version': '1.0.0'},
+  servers: [{'url': 'https://api.example.com'}],
+);
+```
+
+- 从已注册路由生成 OpenAPI 3.0.3：`/users/:id` → `/users/{id}`，路径参数带 `required: true`
+- 同一路径的多个方法合并进同一个 pathItem；文档在请求时生成，后注册的路由也会出现
+- 请求体 schema 无法从闭包推断，需要业务侧自行补充（生成器只保证路径/方法/参数骨架正确）
+
+### 11. 验证
+
+仓库带九份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
 dart test/extension_verify.dart      # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
@@ -278,11 +292,12 @@ dart test/security_verify.dart       # CSRF 双提交 / 令牌过期 / 安全头
 dart test/observability_verify.dart  # /health /metrics 与优雅停机
 dart test/validation_verify.dart     # 参数校验 400 + 字段明细
 dart test/websocket_verify.dart      # 升级回环 / 前缀端点 / 426 / 异常隔离
+dart test/openapi_verify.dart        # OpenAPI 路径参数与文档结构
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
 CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`，
-校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`。
+校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`，OpenAPI 转换规则见 `test/openapi_test.dart`。
 
 ## 文档
 
