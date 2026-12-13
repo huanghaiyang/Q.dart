@@ -32,6 +32,7 @@ import 'package:Q/src/observability/MetricsCollector.dart';
 import 'package:Q/src/request/RequestTimeout.dart';
 import 'package:Q/src/request/RouterStage.dart';
 import 'package:Q/src/validation/ValidationException.dart';
+import 'package:Q/src/websocket/WebSocketRegistry.dart';
 
 abstract class ApplicationHttpServerDelegate extends ApplicationHttpServerAware with AbstractDelegate {
   factory ApplicationHttpServerDelegate(Application application) => _ApplicationHttpServerDelegate(application);
@@ -169,6 +170,12 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       return true;
     }
     if (this.application.applicationContext.currentStage == ApplicationStage.RUNNING) {
+      // WebSocket 升级：命中端点就直接接管，不进入拦截器/中间件/路由。
+      // 必须在 stopwatch/try 之前处理：升级后的 response 已经交给 socket，
+      // 再走 finally 的 makeSureResponseRelease 会去关一个已 detach 的响应。
+      if (await WebSocketRegistry.instance.handle(req)) {
+        return true;
+      }
       HttpResponse res = req.response;
       HttpRequestInterceptorState interceptorState = HttpRequestInterceptorState();
       Context context;

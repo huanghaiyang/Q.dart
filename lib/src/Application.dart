@@ -78,6 +78,9 @@ abstract class Application extends CloseableAware
   @override
   Future<dynamic> close({Duration drainTimeout});
 
+  /// 注册 WebSocket 端点（支持 `/ws` 精确匹配与 `/ws/*` 前缀匹配）
+  void webSocket(String path, WebSocketConnectHandler handler);
+
   dynamic getDelegate(Type delegateType);
 
   void init();
@@ -386,6 +389,12 @@ class _Application implements Application, MiddlewareAware<Middleware> {
       exposeMetrics: exposeMetrics,
       checks: checks,
     ).register(this);
+  }
+
+  // 注册 WebSocket 端点
+  @override
+  void webSocket(String path, WebSocketConnectHandler handler) {
+    WebSocketRegistry.instance.register(path, handler);
   }
 
   @override

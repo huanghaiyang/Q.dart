@@ -70,6 +70,7 @@ export 'src/utils/Utils.dart';
 export 'src/views/Views.dart';
 export 'src/validation/ValidationException.dart';
 export 'src/validation/Validator.dart';
+export 'src/websocket/WebSocketRegistry.dart';
 export 'src/database/Database.dart';
 export 'src/security/Security.dart';
 export 'src/graphql/GraphQL.dart';

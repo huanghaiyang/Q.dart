@@ -247,9 +247,27 @@ app.post('/users', (Context context, [HttpRequest req, HttpResponse res]) async 
 - 同一字段链上只报第一条错误；`null` 会跳过除 `required` 之外的规则
 - 想自己决定状态码时用 `validator.errorsOrNull()`，例如返回 `422`
 
-### 9. 验证
+### 9. WebSocket
 
-仓库带七份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+```dart
+app.webSocket('/ws/echo', (WebSocket socket, HttpRequest request) async {
+  await for (dynamic message in socket) {
+    socket.add(message);
+  }
+});
+app.webSocket('/ws/*', (WebSocket socket, HttpRequest request) async {   // 前缀匹配
+  socket.add('hello ${request.uri.path}');
+  await socket.close();
+});
+```
+
+- 只接管 `Upgrade: websocket` 请求，普通 HTTP 打到同一路径返回 `426` + `Upgrade: websocket`
+- 升级成功后的连接不进入拦截器/中间件/路由，生命周期由回调负责
+- 回调异常只关闭当前连接，服务器继续服务其它请求
+
+### 10. 验证
+
+仓库带八份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
 dart test/extension_verify.dart      # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
@@ -259,10 +277,12 @@ dart test/body_limit_verify.dart     # 请求体超限 -> 413（含 chunked）
 dart test/security_verify.dart       # CSRF 双提交 / 令牌过期 / 安全头 / XSS 拦截
 dart test/observability_verify.dart  # /health /metrics 与优雅停机
 dart test/validation_verify.dart     # 参数校验 400 + 字段明细
+dart test/websocket_verify.dart      # 升级回环 / 前缀端点 / 426 / 异常隔离
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
-CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`，校验规则见 `test/validator_test.dart`。
+CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`，
+校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`。
 
 ## 文档
 

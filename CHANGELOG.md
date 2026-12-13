@@ -1,3 +1,11 @@
+## 1.1.4
+
+- 新增 WebSocket 支持：`Application.webSocket(path, handler)`，支持 `/ws` 精确匹配与 `/ws/*` 前缀匹配
+- 升级请求在拦截器/中间件/路由之前直接接管，不进入请求体读取与响应处理器
+- 普通 HTTP 请求打到 WebSocket 路径返回 `426` + `Upgrade: websocket`，不再 404/500
+- 回调异常只关闭当前连接并打印，不影响服务器其它请求；未注册路径的普通请求仍是 404
+- 新增 `test/websocket_test.dart`（6 项）、`test/websocket_verify.dart`（11 项）与 `test/example/websocket_resources`
+
 ## 1.1.3
 
 - 新增参数校验：`Validator` 链式规则 + `ValidationException`，框架统一映射 `400` + `errors` 字段明细（不再落 500）
