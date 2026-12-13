@@ -1,3 +1,21 @@
+## 1.1.7
+
+- 修复 `https.enabled: true` 完全不生效：`Application.listen()` 以前无条件 `HttpServer.bind()`，配了证书也在跑明文
+- HTTPS 与 HTTP 合并到同一条请求管线（原来 `ApplicationHttpsServerDelegate` 是独立假实现，只回 `HTTPS Server Running`，绕过拦截器/中间件/路由/静态资源）
+- 证书或私钥不可用时启动失败并置 `stage = STOPPED`，不再静默降级；新增 `HttpsConfigure.createSecurityContext()`
+- `HttpsConfigure` 补默认值（未 init 时 `!enabled` 会在 null 上抛 `NoSuchMethodError`）；`tlsVersions`/`cipherSuites`/`enableHttp2`/`enableTls13` 无法在 dart:io 生效，改为启动时明确提示「已忽略」
+- 修复 `SqliteConnection` 查询必崩：驱动 1.x 的 `Row` 没有 `columnCount`/`columnName(i)`，改用 `row.keys`
+- 修复 `SqliteConnection.execute` 拿不到受影响行数（`db.updatedRows` 不存在，应为 `getUpdatedRows()`），`insert` 返回 `lastInsertRowId`
+- `SqliteConnection` 增加：文件库父目录自动创建，默认开启 `foreign_keys` 与 `busy_timeout`，事务嵌套/空事务抛 `StateError`，打开失败抛新增的 `DatabaseException`
+- `SqliteConnection` 恢复从 `package:Q/Q.dart` 导出（此前被注释，包外无法使用）
+- 新增请求体 XSS 过滤 `XssBodySanitizer`：在 `resolveRequest` 之后、中间件之前检查 `Request.data`，命中返回 `400` + 命中字段路径（`blockRequest: false` 时就地净化）
+- `security.xss.protectedContentTypes` 现在真的按 content-type 生效（此前只存在配置里）
+- `XssFilter` 事件处理器正则由 `on\w+\s*=` 改为已知事件名白名单，`one = 1` / `only = true` 不再被误判为攻击
+- 修复 `ConfigureUtil.convertToListString`：flow 风格 `[a, b]` 被 YAML 解析器拆成 `"[a"`/`"b]"`、嵌套列表未摊平时返回坏值，导致所有列表型配置「写了不生效」
+- 修复 `MetricsCollector` 路径统计无上限的内存泄漏：`/users/123` 这类动态路径每个 id 都会新增 key，现默认上限 200，超出并入 `__other__` 桶，`snapshot()` 暴露 `pathCardinality`
+- 新增 `test/sqlite_test.dart`（15 项）、`test/https_test.dart`（10 项）、`test/xss_body_test.dart`（13 项）、`test/configure_util_test.dart`（8 项）与 `test/sqlite_verify.dart`、`test/https_verify.dart`、`test/xss_body_verify.dart`
+- 新增 `test/example/https_resources`（自签证书）、`https_broken_resources`、`xss_resources`
+
 ## 1.1.6
 
 - 新增路由分组中间件：`Blueprint.use()` / `useAll()`，只在该组路由命中后执行（原来 `Middleware.group` 字段没有任何运行时语义）

@@ -1,10 +1,11 @@
 export 'DatabaseConnection.dart';
 export 'DatabaseConnectionPool.dart';
 export 'DatabaseConnectionPoolImpl.dart';
+export 'DatabaseException.dart';
 export 'Entity.dart';
 export 'Repository.dart';
 export 'Migration.dart';
 export 'MigrationRunner.dart';
 export 'MySQLConnection.dart';
-// export 'SqliteConnection.dart';
+export 'SqliteConnection.dart';
 export 'PostgreSQLConnection.dart';

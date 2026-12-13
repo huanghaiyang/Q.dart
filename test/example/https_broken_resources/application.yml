@@ -1,0 +1,20 @@
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+# 故意配置不存在的证书：用于验证「HTTPS 配置坏了必须启动失败」而不是静默退化成明文
+https:
+  enabled: true
+  certificatePath: test/example/https_resources/not-exist.pem
+  privateKeyPath: test/example/https_resources/not-exist-key.pem
+  clientCertificateRequired: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

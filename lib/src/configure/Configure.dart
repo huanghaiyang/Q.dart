@@ -9,6 +9,7 @@ export 'package:Q/src/configure/CustomYamlParser.dart';
 export 'package:Q/src/configure/CustomYamlParserHelper.dart';
 export 'package:Q/src/configure/HttpRequestConfigure.dart';
 export 'package:Q/src/configure/HttpResponseConfigure.dart';
+export 'package:Q/src/configure/HttpsConfigure.dart';
 export 'package:Q/src/configure/InterceptorConfigure.dart';
 export 'package:Q/src/configure/MultipartConfigure.dart';
 export 'package:Q/src/configure/RouterMappingConfigure.dart';

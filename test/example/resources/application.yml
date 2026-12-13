@@ -21,7 +21,7 @@ security:
 
 # HTTPS 配置
 https:
-  enabled: true  # 测试环境中禁用 HTTPS
+  enabled: false  # 测试环境无证书，保持关闭（开启但证书为空会导致启动失败）
   certificatePath: ""  # 证书路径
   privateKeyPath: ""  # 私钥路径
   certificatePassword: ""  # 证书密码

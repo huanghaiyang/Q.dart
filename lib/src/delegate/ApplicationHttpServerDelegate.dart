@@ -12,6 +12,7 @@ import 'package:Q/src/ResponseProcessor.dart';
 import 'package:Q/src/Router.dart';
 import 'package:Q/src/aware/ApplicationHttpServerAware.dart';
 import 'package:Q/src/configure/ServerConfigure.dart';
+import 'package:Q/src/configure/SecurityConfigure.dart';
 import 'package:Q/src/delegate/AbstractDelegate.dart';
 import 'package:Q/src/delegate/ApplicationLifecycleDelegate.dart';
 import 'package:Q/src/delegate/HttpRequestLifecycleDelegate.dart';
@@ -32,6 +33,8 @@ import 'package:Q/src/observability/MetricsCollector.dart';
 import 'package:Q/src/request/RequestTimeout.dart';
 import 'package:Q/src/request/RouterStage.dart';
 import 'package:Q/src/validation/ValidationException.dart';
+import 'package:Q/src/exception/XssDetectedException.dart';
+import 'package:Q/src/security/xss/XssBodySanitizer.dart';
 import 'package:Q/src/websocket/WebSocketRegistry.dart';
 
 abstract class ApplicationHttpServerDelegate extends ApplicationHttpServerAware with AbstractDelegate {
@@ -79,22 +82,41 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       // 默认ipv4
       internetAddress = internetAddress != null ? internetAddress : InternetAddress.loopbackIPv4;
       // 创建服务，启用连接池
-      print('Starting server on $internetAddress:$port with backlog=$backlog');
-      this.server = await HttpServer.bind(
-        internetAddress, 
-        port,
-        backlog: backlog,
-        v6Only: v6Only,
-        shared: shared
-      )
-          .catchError((e) {
-            print('Error binding server: $e');
-            throw e;
-          })
-          .whenComplete(() {
-            print('Server bound successfully');
-            ApplicationLifecycleDelegate.from(application).onStartup();
-          });
+      bool httpsEnabled = this.application.applicationContext.configuration.httpsConfigure.enabled == true;
+      print('Starting server on $internetAddress:$port with backlog=$backlog${httpsEnabled ? " (HTTPS)" : ""}');
+      if (httpsEnabled) {
+        SecurityContext securityContext;
+        try {
+          securityContext = this.application.applicationContext.configuration.httpsConfigure.createSecurityContext();
+        } catch (e) {
+          // 配置为 HTTPS 但证书不可用：必须直接失败，不能悄悄退化成明文 HTTP
+          this.application.applicationContext.currentStage = ApplicationStage.STOPPED;
+          print('HTTPS initialization failed: $e');
+          rethrow;
+        }
+        for (String option in this.application.applicationContext.configuration.httpsConfigure.unsupportedOptions) {
+          print('HTTPS warning: $option');
+        }
+        this.server = await HttpServer.bindSecure(
+          internetAddress,
+          port,
+          securityContext,
+          backlog: backlog,
+          v6Only: v6Only,
+          shared: shared,
+        );
+      } else {
+        this.server = await HttpServer.bind(
+          internetAddress, 
+          port,
+          backlog: backlog,
+          v6Only: v6Only,
+          shared: shared
+        );
+      }
+      // 绑定成功后再触发 onStartup，保证生命周期回调里拿到的 server 是可用的
+      ApplicationLifecycleDelegate.from(application).onStartup();
+      print('Server bound successfully${httpsEnabled ? " (HTTPS)" : ""}');
       
       // 配置连接池参数
       int sessionTimeout = this.application.applicationContext.configuration.serverConfigure.sessionTimeout;
@@ -197,6 +219,9 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
           // 创建请求上下文
           context = await this.application.createContext(req, res, interceptorState: interceptorState);
           context.setAttribute(REQUEST_START_AT, DateTime.now());
+          // 请求体 XSS 过滤：解析完成、进入中间件/路由之前做。
+          // 放在更早的拦截器阶段会把 body 流消费掉，导致下游解析拿到空数据。
+          this._sanitizeRequestBody(req, context);
           // 前置中间件处理
           await this.handleWithMiddleware(
               context,
@@ -234,6 +259,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         // 参数校验失败是客户端问题，必须是 400 并带字段级明细
         await this._writeErrorToResponse(res, HttpStatus.badRequest, 'Bad Request',
             details: {'errors': e.errors});
+      } on XssDetectedException catch (e, s) {
+        // 请求体命中 XSS 载荷：也是客户端问题，400 + 命中字段
+        await this._writeErrorToResponse(res, HttpStatus.badRequest, 'Bad Request',
+            details: {'field': e.field, 'reason': 'xss_payload_detected'});
       } catch (e, s) {
         // 统一交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
         await ErrorHandler.instance().handle(req, res, e, s);
@@ -258,6 +287,40 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       return true;
     }
     return false;
+  }
+
+  /// 请求体 XSS 过滤。
+  ///
+  /// 只在 `security.xss.enabled = true` 且 content-type 命中
+  /// `security.xss.protectedContentTypes` 时生效；
+  /// `blockRequest = true` 抛 [XssDetectedException] → 400，
+  /// 否则把命中的字段替换为净化后的值继续处理。
+  void _sanitizeRequestBody(HttpRequest req, Context context) {
+    try {
+      XssConfigure xss = this.application.applicationContext.configuration.securityConfigure?.xssConfigure;
+      if (xss == null || xss.enabled != true) {
+        return;
+      }
+      Map data = context.request?.data;
+      if (data == null || data.isEmpty) {
+        return;
+      }
+      Map sanitized = XssBodySanitizer.sanitize(
+        data,
+        blockRequest: xss.blockRequest == true,
+        protectedContentTypes: xss.protectedContentTypes,
+        contentType: req.headers.contentType,
+      );
+      if (!identical(sanitized, data)) {
+        context.request.data = sanitized;
+      }
+    } catch (e) {
+      // 过滤本身的异常不能让请求静默放行：XSS 命中要冒到外层映射成 400
+      if (e is XssDetectedException) {
+        rethrow;
+      }
+      print('XSS body sanitize error: $e');
+    }
   }
 
   // response中间件

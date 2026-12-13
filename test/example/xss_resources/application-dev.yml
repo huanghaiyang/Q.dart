@@ -1,0 +1,19 @@
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: true
+    blockRequest: true
+    protectedContentTypes:
+      - application/json
+      - application/x-www-form-urlencoded
+  headers:
+    enabled: false

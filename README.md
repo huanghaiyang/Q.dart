@@ -227,6 +227,7 @@ await app.close(drainTimeout: Duration(seconds: 10));
 
 - `GET /health`：`{"status":"UP","uptimeSeconds":..,"activeRequests":0,"totalRequests":..,"checks":{...}}`，任一探针失败或抛异常即 `DOWN`
 - `GET /metrics`：请求总数、在途数、4xx/5xx 计数、状态码分桶、平均/最大延迟、Top 路径
+- 路径统计默认最多 200 条（`pathCardinality` 可看 `tracked/limit/overflowed`），超出并入 `__other__`：`/users/123` 这类动态路径不会把内存吃穿
 - 停机窗口内的新请求返回 `503` + `Retry-After: 1` + `Connection: close`，让客户端重试到其他实例
 
 ### 8. 参数校验
@@ -297,9 +298,61 @@ app.enableOpenApi(
 - 同一路径的多个方法合并进同一个 pathItem；文档在请求时生成，后注册的路由也会出现
 - 请求体 schema 无法从闭包推断，需要业务侧自行补充（生成器只保证路径/方法/参数骨架正确）
 
-### 12. 验证
+### 12. HTTPS
 
-仓库带九份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+```yaml
+https:
+  enabled: true
+  certificatePath: cert/server.pem      # 证书链（PEM）
+  privateKeyPath: cert/server.key       # 私钥（PEM，可带密码）
+  certificatePassword: ''               # 私钥密码，无密码留空
+  clientCertificateRequired: false
+  trustedCaCertificatePath: ''          # 要求客户端证书时必填
+```
+
+- `enabled: true` 时 `Application.listen()` 走 `HttpServer.bindSecure`，**与 HTTP 同一条请求管线**（拦截器 / 中间件 / 路由 / 静态资源 / WebSocket 全部有效）
+- 证书或私钥不可用会**启动失败**（`StateError`，stage 置 `STOPPED`），不会静默退化成明文 HTTP
+- 可直接用 `HttpsConfigure.createSecurityContext()` 自己构建 `SecurityContext`
+- `tlsVersions` / `cipherSuites` / `enableHttp2` / `enableTls13` 在 dart:io 下无法强制，启动日志会逐条提示「已忽略」，不再假装生效
+- `ApplicationHttpsServerDelegate` 现在只是转调 `ApplicationHttpServerDelegate`；旧实现是一套只回固定字符串、绕过全部框架逻辑的假服务
+
+### 13. 请求体 XSS 过滤
+
+```yaml
+security:
+  xss:
+    enabled: true
+    blockRequest: true            # true: 命中即 400；false: 就地净化后继续
+    protectedContentTypes:        # 只对这些类型生效（比 mimeType，忽略 charset）
+      - application/json
+      - application/x-www-form-urlencoded
+```
+
+- 过滤点在 `resolveRequest` 之后、中间件之前：此时 `Request.data` 已就绪，不会像拦截器阶段那样把 body 流读空
+- 命中返回 `400` + `{"field":"profile.bio","reason":"xss_payload_detected"}`，嵌套对象用点号、数组用下标定位
+- `blockRequest: false` 时对命中字段做 `XssFilter.sanitize`，业务拿到的是净化后的值
+- 事件处理器特征改为**已知事件名白名单**：`one = 1`、`only = true` 这类普通文本不再被误判（旧正则 `on\w+\s*=` 会误杀）
+
+### 14. SQLite
+
+```dart
+SqliteConnection db = SqliteConnection(databasePath: ':memory:');  // 或文件路径
+await db.execute('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
+int id = await db.insert('INSERT INTO users (name) VALUES (?)', params: ['alice']);
+int affected = await db.execute('UPDATE users SET name = ? WHERE id = ?', params: ['bob', id]);
+List<Map<String, dynamic>> rows = await db.query('SELECT * FROM users');
+await db.close();
+```
+
+- 默认 `:memory:`；文件路径的父目录不存在会自动创建，需要原生库（Windows `sqlite3.dll`、Linux `libsqlite3`）
+- `execute` 返回受影响行数，`insert` 返回自增主键，`query` 返回按列顺序排列的 `Map`
+- 事务不支持嵌套：重复 `beginTransaction`、无事务时 `commit`/`rollback` 都抛 `StateError` 而不是静默失败
+- 默认开启 `PRAGMA foreign_keys` 与 `busy_timeout`；打开失败抛 `DatabaseException`（带排查指引），SQL 自身错误保留驱动异常
+- `SqliteConnection` 已从 `package:Q/Q.dart` 导出（此前被注释掉，包外无法使用）
+
+### 15. 验证
+
+仓库带十三份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
 dart test/extension_verify.dart      # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
@@ -311,11 +364,17 @@ dart test/observability_verify.dart  # /health /metrics 与优雅停机
 dart test/validation_verify.dart     # 参数校验 400 + 字段明细
 dart test/websocket_verify.dart      # 升级回环 / 前缀端点 / 426 / 异常隔离
 dart test/openapi_verify.dart        # OpenAPI 路径参数与文档结构
+dart test/blueprint_middleware_verify.dart  # 分组中间件短路与顺序
+dart test/sqlite_verify.dart         # 内存库/文件库 CRUD、事务、外键、错误转换
+dart test/https_verify.dart          # TLS 真实生效、明文被拒、坏证书启动失败
+dart test/xss_body_verify.dart       # 请求体 XSS 400、嵌套路径、误判回归
 ```
 
 单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
 CSRF 生成器与 Redis 序列化见 `test/security_test.dart`，指标聚合与健康探针见 `test/observability_test.dart`，
-校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`，OpenAPI 转换规则见 `test/openapi_test.dart`。
+校验规则见 `test/validator_test.dart`，WebSocket 路径匹配见 `test/websocket_test.dart`，OpenAPI 转换规则见 `test/openapi_test.dart`，
+分组中间件见 `test/blueprint_test.dart`，SQLite 与 HTTPS 配置见 `test/sqlite_test.dart` / `test/https_test.dart`，
+请求体 XSS 见 `test/xss_body_test.dart`，配置列表解析见 `test/configure_util_test.dart`。
 
 ## 文档
 

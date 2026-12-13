@@ -31,7 +31,7 @@ class XssFilter {
 
     // 移除常见的事件处理器属性
     final eventPattern = RegExp(
-      r"\s(on\w+)\s*=\s*[^>\s]+",
+      "\\s(?:$_eventHandlerNames)\\s*=\\s*[^>\\s]+",
       caseSensitive: false,
     );
     
@@ -108,15 +108,17 @@ class XssFilter {
       return false;
     }
 
-    final xssPatterns = [
-      r'<script[^>]*>',
+    final List<String> xssPatterns = [
+      r'<\s*script[^>]*>',
       r'javascript\s*:',
-      r'on\w+\s*=',
-      r'<iframe',
-      r'<object',
-      r'<embed',
+      r'<\s*iframe',
+      r'<\s*object',
+      r'<\s*embed',
       r'eval\s*\(',
       r'expression\s*\(',
+      // 事件处理器必须是已知事件名，不能写成 on\w+：
+      // `on\w+\s*=` 会把 "one = 1"、"only = true" 这类正常文本判成攻击。
+      '\\b(?:$_eventHandlerNames)\\s*=',
     ];
 
     for (String pattern in xssPatterns) {
@@ -127,4 +129,18 @@ class XssFilter {
 
     return false;
   }
+
+  /// 已知的 DOM 事件处理器名（不带 `on` 前缀的完整白名单）。
+  ///
+  /// 用白名单而不是 `on\w+`：后者会误伤 `one = 1` 这类普通文本，
+  /// 既造成请求被 400 拒绝，也会在净化模式下吃掉正常内容。
+  static const String _eventHandlerNames =
+      'on(?:abort|afterprint|animation(?:end|iteration|start)|beforeprint|beforeunload|blur|canplay|canplaythrough'
+      '|change|click|contextmenu|copy|cut|dblclick|drag|dragend|dragenter|dragleave|dragover|dragstart|drop'
+      '|durationchange|ended|error|focus|hashchange|input|invalid|keydown|keypress|keyup|load|loadeddata'
+      '|loadedmetadata|loadstart|message|mousedown|mouseenter|mouseleave|mousemove|mouseout|mouseover|mouseup'
+      '|mousewheel|offline|online|pagehide|pageshow|paste|pause|play|playing|pointerdown|pointerenter'
+      '|pointerleave|pointermove|pointerout|pointerover|pointerup|popstate|progress|ratechange|reset|resize'
+      '|scroll|search|seeked|seeking|select|show|stalled|storage|submit|suspend|timeupdate|toggle'
+      '|touchcancel|touchend|touchmove|touchstart|transitionend|unload|volumechange|waiting|wheel)';
 }

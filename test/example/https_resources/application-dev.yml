@@ -1,0 +1,19 @@
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: true
+  certificatePath: test/example/https_resources/cert.pem
+  privateKeyPath: test/example/https_resources/key.pem
+  clientCertificateRequired: false
+
+security:
+  csrf:
+    enabled: false
+  xss:
+    enabled: false
+    blockRequest: false
+  headers:
+    enabled: false

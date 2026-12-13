@@ -1,11 +1,26 @@
 /// 进程内请求指标收集器
 ///
-/// 只做聚合计数，不保存原始样本，内存占用恒定；够用于 `/metrics` 暴露
-/// 请求量、错误率、平均/最大延迟和在途请求数。
+/// 只做聚合计数，不保存原始样本；够用于 `/metrics` 暴露请求量、错误率、
+/// 平均/最大延迟和在途请求数。
+///
+/// 路径统计有基数上限：`/users/123` 这类动态路径每个 id 都会产生一个 key，
+/// 不设上限就是一条内存泄漏（长跑服务里 `_pathCounts` 会无限增长）。
+/// 超过 [maxTrackedPaths] 后新路径统一计入 [otherPathsBucket]。
 class MetricsCollector {
   static final MetricsCollector instance = MetricsCollector._();
 
-  MetricsCollector._();
+  /// 默认最多跟踪多少个不同路径
+  static const int defaultMaxTrackedPaths = 200;
+
+  /// 超出基数上限后的归并桶
+  static const String otherPathsBucket = '__other__';
+
+  MetricsCollector._({int maxTrackedPaths = defaultMaxTrackedPaths})
+      : _maxTrackedPaths = maxTrackedPaths;
+
+  /// 测试用：构造独立实例
+  factory MetricsCollector.withLimit(int maxTrackedPaths) =>
+      MetricsCollector._(maxTrackedPaths: maxTrackedPaths);
 
   DateTime _startedAt;
   int _totalRequests = 0;
@@ -16,6 +31,16 @@ class MetricsCollector {
   int _maxLatencyMicros = 0;
   final Map<String, int> _statusCounts = <String, int>{};
   final Map<String, int> _pathCounts = <String, int>{};
+  final int _maxTrackedPaths;
+
+  /// 超限路径被归并的次数（用于解释 `__other__` 的计数）
+  int _overflowPaths = 0;
+
+  int get maxTrackedPaths => _maxTrackedPaths;
+
+  int get trackedPathCount => _pathCounts.length;
+
+  int get overflowPathCount => _overflowPaths;
 
   DateTime get startedAt => _startedAt;
 
@@ -52,7 +77,16 @@ class MetricsCollector {
     if (path == null || path.isEmpty) {
       return;
     }
-    _pathCounts[path] = (_pathCounts[path] ?? 0) + 1;
+    if (_pathCounts.containsKey(path)) {
+      _pathCounts[path] = _pathCounts[path] + 1;
+      return;
+    }
+    if (_pathCounts.length >= _maxTrackedPaths) {
+      _overflowPaths++;
+      _pathCounts[otherPathsBucket] = (_pathCounts[otherPathsBucket] ?? 0) + 1;
+      return;
+    }
+    _pathCounts[path] = 1;
   }
 
   Map<String, dynamic> snapshot({int topPaths = 10}) {
@@ -77,6 +111,11 @@ class MetricsCollector {
         'max': _maxLatencyMicros,
       },
       'topPaths': top,
+      'pathCardinality': {
+        'tracked': _pathCounts.length,
+        'limit': _maxTrackedPaths,
+        'overflowed': _overflowPaths,
+      },
     };
   }
 
@@ -88,6 +127,7 @@ class MetricsCollector {
     _serverErrors = 0;
     _totalLatencyMicros = 0;
     _maxLatencyMicros = 0;
+    _overflowPaths = 0;
     _statusCounts.clear();
     _pathCounts.clear();
   }

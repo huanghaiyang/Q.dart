@@ -62,6 +62,41 @@ void main() {
       expect(snapshot['latencyMicros']['max'], 0);
       expect(metrics.startedAt, isNull);
     });
+
+    test('路径基数有上限：动态路径不会无限增长', () {
+      MetricsCollector metrics = MetricsCollector.withLimit(3);
+      for (int i = 0; i < 100; i++) {
+        metrics.recordPath('/users/$i');
+      }
+      expect(metrics.trackedPathCount, lessThanOrEqualTo(4)); // 3 个真实路径 + 归并桶
+      expect(metrics.trackedPathCount, lessThan(100));
+      expect(metrics.overflowPathCount, greaterThan(0));
+      Map<String, int> top = metrics.snapshot(topPaths: 10)['topPaths'];
+      expect(top.containsKey(MetricsCollector.otherPathsBucket), isTrue);
+      expect(top[MetricsCollector.otherPathsBucket], metrics.overflowPathCount);
+    });
+
+    test('已跟踪路径继续累加，不占新名额', () {
+      MetricsCollector metrics = MetricsCollector.withLimit(2);
+      metrics.recordPath('/a');
+      metrics.recordPath('/b');
+      for (int i = 0; i < 5; i++) {
+        metrics.recordPath('/a');
+      }
+      expect(metrics.overflowPathCount, 0);
+      expect(metrics.snapshot()['topPaths']['/a'], 6);
+      metrics.recordPath('/c');
+      expect(metrics.overflowPathCount, 1);
+    });
+
+    test('snapshot 暴露基数信息', () {
+      MetricsCollector metrics = MetricsCollector.withLimit(5);
+      metrics.recordPath('/a');
+      Map<String, dynamic> info = metrics.snapshot()['pathCardinality'];
+      expect(info['tracked'], 1);
+      expect(info['limit'], 5);
+      expect(info['overflowed'], 0);
+    });
   });
 
   group('ObservabilityHandler', () {

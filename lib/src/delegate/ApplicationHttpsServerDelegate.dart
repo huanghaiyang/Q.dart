@@ -1,103 +1,38 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:Q/src/Application.dart';
 import 'package:Q/src/aware/ApplicationHttpServerAware.dart';
-import 'package:Q/src/configure/HttpsConfigure.dart';
+import 'package:Q/src/delegate/ApplicationHttpServerDelegate.dart';
 
-/// HTTPS 服务器委托类
+/// HTTPS 服务器委托。
+///
+/// 历史版本这里是一套独立实现，只回固定字符串 `HTTPS Server Running`，
+/// 完全绕过了拦截器、中间件、路由与静态资源——一旦有人用它监听，
+/// 整个框架等于不工作。现在它只做一件事：校验 HTTPS 配置已开启，
+/// 然后把监听请求交给真正的 [ApplicationHttpServerDelegate]，
+/// 由后者根据 `https.enabled` 决定 `bind` 还是 `bindSecure`。
 class ApplicationHttpsServerDelegate implements ApplicationHttpServerAware {
   final Application application;
-  HttpServer _server;
 
   ApplicationHttpsServerDelegate(this.application);
 
+  ApplicationHttpServerDelegate get _delegate => ApplicationHttpServerDelegate.from(application);
+
   @override
   Future<void> listen(int port, {InternetAddress internetAddress}) async {
-    HttpsConfigure httpsConfigure =
-        Application.getApplicationContext().configuration.httpsConfigure;
-
-    if (httpsConfigure == null || !httpsConfigure.enabled) {
-      throw StateError('HTTPS is not enabled. Please configure HTTPS settings.');
+    var httpsConfigure = application.applicationContext.configuration.httpsConfigure;
+    if (httpsConfigure == null || httpsConfigure.enabled != true) {
+      throw StateError('HTTPS is not enabled. Please set application.configure.https.enabled = true.');
     }
-
     if (!httpsConfigure.isValid()) {
-      throw StateError('Invalid HTTPS configuration. Please check certificate and key paths.');
+      throw StateError(
+          'Invalid HTTPS configuration: certificatePath / privateKeyPath must point to existing files '
+          '(certificatePath=${httpsConfigure.certificatePath}, privateKeyPath=${httpsConfigure.privateKeyPath})');
     }
-
-    // 读取证书和私钥
-    SecurityContext securityContext = SecurityContext();
-
-    try {
-      String certificate = await httpsConfigure.getCertificate();
-      String privateKey = await httpsConfigure.getPrivateKey();
-
-      if (certificate == null || privateKey == null) {
-        throw StateError('Failed to load certificate or private key.');
-      }
-
-      securityContext.useCertificateChainBytes(utf8.encode(certificate));
-      securityContext.usePrivateKeyBytes(utf8.encode(privateKey),
-          password: httpsConfigure.certificatePassword);
-
-      // 如果需要验证客户端证书
-      if (httpsConfigure.clientCertificateRequired) {
-        securityContext.setClientAuthorities(
-          httpsConfigure.trustedCaCertificatePath,
-        );
-      }
-    } catch (e) {
-      throw StateError('Failed to initialize HTTPS: $e');
-    }
-
-    // 创建 HTTPS 服务器
-    InternetAddress address = internetAddress ?? InternetAddress.anyIPv4;
-
-    _server = await HttpServer.bindSecure(
-      address,
-      port,
-      securityContext,
-      shared: true,
-    );
-
-    print('Q.dart.server starting on HTTPS port $port.');
-
-    // 处理请求
-    await for (HttpRequest request in _server) {
-      _handleRequest(request);
-    }
+    await _delegate.listen(port, internetAddress: internetAddress);
   }
 
-  void _handleRequest(HttpRequest request) async {
-    try {
-      // 添加 HSTS 头（HTTP Strict Transport Security）
-      request.response.headers.set(
-        'Strict-Transport-Security',
-        'max-age=31536000; includeSubDomains',
-      );
-
-      // 创建上下文并处理请求
-      // 这里应该调用框架的请求处理逻辑
-      // 简化实现
-      request.response.statusCode = HttpStatus.ok;
-      request.response.write('HTTPS Server Running');
-      await request.response.close();
-    } catch (e) {
-      print('Error handling HTTPS request: $e');
-      request.response.statusCode = HttpStatus.internalServerError;
-      await request.response.close();
-    }
+  Future<dynamic> close({Duration drainTimeout = const Duration(seconds: 5)}) {
+    return _delegate.close(drainTimeout: drainTimeout);
   }
-
-  @override
-  Future<void> close() async {
-    if (_server != null) {
-      await _server.close();
-      _server = null;
-    }
-  }
-
-  @override
-  bool get isRunning => _server != null;
 }

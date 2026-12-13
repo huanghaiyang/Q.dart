@@ -5,17 +5,63 @@ import 'dart:collection';
 
 class ConfigureUtil {
   /**
-   * 将动态类型值转换为字符串列表
-   * 
-   * @param value 动态类型值
-   * @return 字符串列表，如果输入为null或不是列表则返回null
-   */
+ * 将动态类型值转换为字符串列表
+ *
+ * 兼容三种常见写法，避免配置「看起来生效、实际是坏值」：
+ * 1. YAML 列表，每行一个值：`- a` / `- b`；
+ * 2. 逗号分隔字符串：`a,b,c`；
+ * 3. 解析器把列表再包一层（`[[a, b]]`），或值本身带方括号（`[a, b]`）。
+ *
+ * @param value 动态类型值
+ * @return 字符串列表；输入为 null 时返回 null
+ */
   static List<String> convertToListString(dynamic value) {
     if (value == null) return null;
-    if (value is List) {
-      return value.map((item) => item.toString()).toList();
+
+    List<String> result = <String>[];
+
+    void addItem(dynamic item) {
+      if (item == null) return;
+      if (item is List) {
+        for (dynamic sub in item) {
+          addItem(sub);
+        }
+        return;
+      }
+      String text = item.toString().trim();
+      if (text.isEmpty) return;
+      if (text.startsWith('[') && text.endsWith(']')) {
+        text = text.substring(1, text.length - 1);
+      }
+      for (String part in text.split(',')) {
+        String trimmed = part.trim();
+        if (trimmed.isNotEmpty) {
+          result.add(trimmed);
+        }
+      }
     }
-    return null;
+
+    if (value is List) {
+      for (dynamic item in value) {
+        addItem(item);
+      }
+    } else {
+      addItem(value);
+    }
+
+    // 兼容 flow 风格列表被拆成多段的情况：`[a, b]` 可能被解析成
+    // 两个字符串 "[a" 与 "b]"，这里去掉首尾方括号残留。
+    if (result.isNotEmpty) {
+      if (result.first.startsWith('[')) {
+        result[0] = result.first.substring(1);
+      }
+      if (result.last.endsWith(']')) {
+        result[result.length - 1] = result.last.substring(0, result.last.length - 1);
+      }
+    }
+    result.removeWhere((item) => item == null || item.trim().isEmpty);
+
+    return result;
   }
 
   /**
