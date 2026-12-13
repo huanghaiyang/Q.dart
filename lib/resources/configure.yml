@@ -68,6 +68,7 @@ security:
     tokenMaxAge: 3600000<int>
     tokenHeader: X-CSRF-Token<string>
     tokenCookie: csrf_token<string>
+    cookieHttpOnly: false<bool>
   xss:
     enabled: true<bool>
     blockRequest: true<bool>

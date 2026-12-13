@@ -1,25 +1,35 @@
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:Q/src/Context.dart';
 import 'package:Q/src/aware/InterceptorContext.dart';
 import 'package:Q/src/interceptor/AbstractInterceptor.dart';
 import 'package:Q/src/security/csrf/CsrfTokenGenerator.dart';
 
-/// CSRF 保护拦截器
+/// CSRF 保护拦截器（双提交 Cookie）
+///
+/// 规则：
+/// 1. 受保护方法必须同时带 `X-CSRF-Token` 请求头和 `csrf_token` Cookie；
+/// 2. 请求头里的随机串必须与 Cookie 解码后的随机串一致（恒定时间比较）；
+/// 3. Cookie 内嵌签发时间，超过 `tokenMaxAge`（毫秒）即视为过期；
+/// 4. 只有客户端还没有令牌时才下发新 Cookie，不在每次响应上轮换——
+///    轮换会让多标签页、并发请求互相把对方的令牌作废。
 class CsrfInterceptor implements AbstractInterceptor {
-  static const String CSRF_TOKEN_HEADER = 'X-CSRF-Token';
-  static const String CSRF_TOKEN_COOKIE = 'csrf_token';
-  
   final List<String> protectedMethods;
   final bool enabled;
   final int tokenMaxAge;
   final bool cookieSecure;
+  final bool cookieHttpOnly;
+  final String tokenHeader;
+  final String tokenCookie;
 
   CsrfInterceptor._({
     this.protectedMethods = const ['POST', 'PUT', 'DELETE', 'PATCH'],
     this.enabled = true,
     this.tokenMaxAge = 3600000,
     this.cookieSecure = true,
+    this.cookieHttpOnly = false,
+    this.tokenHeader = 'X-CSRF-Token',
+    this.tokenCookie = 'csrf_token',
   });
 
   static CsrfInterceptor _instance;
@@ -29,60 +39,55 @@ class CsrfInterceptor implements AbstractInterceptor {
     bool enabled = true,
     int tokenMaxAge = 3600000,
     bool cookieSecure = true,
+    bool cookieHttpOnly = false,
+    String tokenHeader = 'X-CSRF-Token',
+    String tokenCookie = 'csrf_token',
   }) {
     return _instance ?? (_instance = CsrfInterceptor._(
       protectedMethods: protectedMethods,
       enabled: enabled,
       tokenMaxAge: tokenMaxAge,
       cookieSecure: cookieSecure,
+      cookieHttpOnly: cookieHttpOnly,
+      tokenHeader: tokenHeader,
+      tokenCookie: tokenCookie,
     ));
   }
+
+  /// 测试/重新初始化用：清空单例
+  static void reset() => _instance = null;
 
   @override
   Future<bool> preHandle(HttpRequest req, HttpResponse res, InterceptorContext interceptorContext) async {
     if (!enabled) {
       return true;
     }
+    // Cookie 必须在响应提交前写入：postHandle 执行时路由早已把响应写出，
+    // 那时再 res.cookies.add 会抛 "HTTP headers are not mutable"，令牌永远下发不出去。
+    _ensureToken(req, res);
 
-    // GET 请求不需要验证 CSRF Token
+    // 非受保护方法（GET/HEAD/OPTIONS 等）只负责下发令牌
     if (!protectedMethods.contains(req.method.toUpperCase())) {
       return true;
     }
 
-    // 从请求头中获取 CSRF Token
-    String requestToken = req.headers.value(CSRF_TOKEN_HEADER);
-    
-    // 从 Cookie 中获取 CSRF Token
-    String cookieToken;
-    for (Cookie cookie in req.cookies) {
-      if (cookie.name == CSRF_TOKEN_COOKIE) {
-        cookieToken = cookie.value;
-        break;
-      }
-    }
+    final requestToken = req.headers.value(tokenHeader);
+    final cookieToken = _readCookie(req);
 
-    // 验证 Token
-    if (requestToken == null || cookieToken == null) {
-      res.statusCode = HttpStatus.forbidden;
-      res.write('CSRF Token missing');
-      await res.close();
+    if (requestToken == null || requestToken.isEmpty || cookieToken == null) {
+      await _reject(res, 'CSRF Token missing');
       return false;
     }
 
-    // 验证并提取 Token（同时检查过期和格式）
-    String pureCookieToken = CsrfTokenGenerator.validateAndExtractToken(cookieToken, maxAge: tokenMaxAge);
+    // 过期或畸形的令牌应返回 403，不能抛异常（否则会被兜成 500）
+    final pureCookieToken = CsrfTokenGenerator.validateAndExtractToken(cookieToken, maxAge: tokenMaxAge);
     if (pureCookieToken == null) {
-      res.statusCode = HttpStatus.forbidden;
-      res.write('CSRF Token invalid or expired');
-      await res.close();
+      await _reject(res, 'CSRF Token invalid or expired');
       return false;
     }
 
-    // 验证 Token 是否匹配
-    if (requestToken != pureCookieToken) {
-      res.statusCode = HttpStatus.forbidden;
-      res.write('CSRF Token mismatch');
-      await res.close();
+    if (!_constantTimeEquals(requestToken, pureCookieToken)) {
+      await _reject(res, 'CSRF Token mismatch');
       return false;
     }
 
@@ -91,13 +96,57 @@ class CsrfInterceptor implements AbstractInterceptor {
 
   @override
   void postHandle(HttpRequest req, HttpResponse res, InterceptorContext interceptorContext) {
-    // 生成新的 CSRF Token
-    if (enabled) {
-      String newToken = CsrfTokenGenerator.generateWithTimestamp();
-      Cookie cookie = Cookie(CSRF_TOKEN_COOKIE, newToken);
-      cookie.httpOnly = true;
-      cookie.secure = cookieSecure;
-      res.cookies.add(cookie);
+    // 令牌已在 preHandle 中下发；此处保持空实现，避免响应提交后修改响应头
+  }
+
+  /// 客户端没有可用令牌时下发一枚
+  void _ensureToken(HttpRequest req, HttpResponse res) {
+    final existing = _readCookie(req);
+    if (existing != null && CsrfTokenGenerator.validateAndExtractToken(existing, maxAge: tokenMaxAge) != null) {
+      return;
     }
+
+    String value = tokenMaxAge > 0
+        ? CsrfTokenGenerator.generateWithTimestamp(maxAgeMilliseconds: tokenMaxAge)
+        : CsrfTokenGenerator.generateWithTimestamp();
+
+    Cookie cookie = Cookie(tokenCookie, value);
+    // 双提交方案要求前端 JS 能读到 Cookie 再放进请求头，因此默认 httpOnly=false；
+    // 仅服务端渲染、由模板注入令牌的场景可以把 cookieHttpOnly 打开。
+    cookie.httpOnly = cookieHttpOnly;
+    cookie.secure = cookieSecure;
+    cookie.path = '/';
+    if (tokenMaxAge > 0) {
+      cookie.maxAge = tokenMaxAge ~/ 1000;
+    }
+    res.cookies.add(cookie);
+  }
+
+  String _readCookie(HttpRequest req) {
+    for (Cookie cookie in req.cookies) {
+      if (cookie.name == tokenCookie) {
+        return cookie.value;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _reject(HttpResponse res, String message) async {
+    res.headers.contentType = ContentType.json;
+    res.statusCode = HttpStatus.forbidden;
+    res.write(jsonEncode({'status': HttpStatus.forbidden, 'error': 'Forbidden', 'message': message}));
+    await res.close();
+  }
+
+  /// 恒定时间字符串比较，避免按字节提前返回泄露令牌前缀
+  static bool _constantTimeEquals(String a, String b) {
+    if (a == null || b == null || a.length != b.length) {
+      return false;
+    }
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
   }
 }

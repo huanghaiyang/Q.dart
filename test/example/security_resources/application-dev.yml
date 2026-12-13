@@ -1,0 +1,25 @@
+# 同 application.yml，dev 环境保持一致的开关，便于令牌过期用例（3 秒）跑得快
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: true
+    protectedMethods: POST,PUT,DELETE,PATCH<array<string>>
+    tokenMaxAge: 3000<int>
+    tokenHeader: X-CSRF-Token<string>
+    tokenCookie: csrf_token<string>
+    cookieHttpOnly: false<bool>
+  xss:
+    enabled: true
+    blockRequest: true
+  headers:
+    enabled: true<bool>
+    xssProtection: true<bool>
+    contentTypeOptions: true<bool>
+    frameOptions: true<bool>

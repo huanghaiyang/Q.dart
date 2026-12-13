@@ -176,18 +176,55 @@ class AuthMiddleware extends MiddlewareAdapter {
 `Response` 现在暴露 `body` / `headers` / `statusCode` / `committed`，
 写前处理器可以直接读写；`committed = true` 会让服务器跳过路由匹配与后续处理器。
 
-### 5. 验证
+### 5. CSRF 与 XSS
 
-仓库带三份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
+CSRF 采用无状态双提交 Cookie：令牌 = `base64Url({token, issuedAt, expiry})` 写进 Cookie，
+前端把同一枚令牌放进请求头；服务端只比对随机串，不保存任何状态，多实例部署天然可用。
+
+```yaml
+security:
+  csrf:
+    enabled: true
+    protectedMethods: POST,PUT,DELETE,PATCH
+    tokenMaxAge: 3600000        # 毫秒
+    tokenHeader: X-CSRF-Token
+    tokenCookie: csrf_token
+    cookieHttpOnly: false       # 双提交要求 JS 能读到 Cookie；纯服务端渲染可置 true
+  xss:
+    enabled: true
+    blockRequest: true
+```
+
+- Cookie 只在缺失或已过期时下发，不会每次响应轮换（否则多标签页、并发请求会互相作废令牌）
+- 令牌过期、畸形、头与 Cookie 不一致，统一 `403` + JSON，不会变成 `500`
+- `XSS` 拦截 query 与请求头里的可疑脚本并返回 `400`；安全响应头在路由前写入，
+  可以正常出现在响应上（放在 `postHandle` 会因响应已提交而全部失效）
+- 请求体不在拦截器里检查：此时 body 尚未被 resolver 读取，强行读会消费掉请求流
+
+### 6. 缓存
+
+```dart
+CacheManagerImpl cache = CacheManagerImpl(redisClient: client);   // 有客户端走 Redis，否则内存
+CacheManagerImpl strict = CacheManagerImpl.requireRedis(configure, client); // 必须 Redis，缺客户端直接报错
+```
+
+`RedisCache` 的值经过类型标记包装，`"123"` 这类字符串不会在读回时变成 `int`；
+`ttl` 小于 1 秒按 1 秒下发（Redis 的 `setex` 不接受 0），小于等于 0 直接删除。
+
+### 7. 验证
+
+仓库带五份不依赖 `package:test` 的集成校验脚本（真实起服务 + `HttpClient` 断言）：
 
 ```bash
 dart test/extension_verify.dart   # CORS / 静态资源 Range / 405 / 异常 / 压缩 / 耗时头
 dart test/middleware_verify.dart  # 限流 429 与短路语义
 dart test/overload_verify.dart    # 并发打满连接池 -> 503 + Retry-After
 dart test/body_limit_verify.dart  # 请求体超限 -> 413（含 chunked）
+dart test/security_verify.dart    # CSRF 双提交 / 令牌过期 / 安全头 / XSS 拦截
 ```
 
-单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`。
+单元测试遵循 Dart 约定命名为 `*_test.dart`，直接 `dart test` 即可；连接池行为（超时异常、交接计数、空闲复用）见 `test/connection_pool_test.dart`，
+CSRF 生成器与 Redis 序列化见 `test/security_test.dart`。
 
 ## 文档
 

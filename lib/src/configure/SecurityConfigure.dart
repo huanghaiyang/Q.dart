@@ -69,6 +69,7 @@ class _SecurityConfigure implements SecurityConfigure {
     _csrfConfigure.tokenMaxAge = applicationConfiguration.get(SECURITY_CSRF_TOKEN_MAX_AGE);
     _csrfConfigure.tokenHeader = applicationConfiguration.get(SECURITY_CSRF_TOKEN_HEADER);
     _csrfConfigure.tokenCookie = applicationConfiguration.get(SECURITY_CSRF_TOKEN_COOKIE);
+    _csrfConfigure.cookieHttpOnly = applicationConfiguration.get(SECURITY_CSRF_COOKIE_HTTP_ONLY);
     _xssConfigure.enabled = applicationConfiguration.get(SECURITY_XSS_ENABLED);
     _xssConfigure.blockRequest = applicationConfiguration.get(SECURITY_XSS_BLOCK_REQUEST);
     _xssConfigure.protectedContentTypes = ConfigureUtil.convertToListString(applicationConfiguration.get(SECURITY_XSS_PROTECTED_CONTENT_TYPES));
@@ -112,6 +113,9 @@ abstract class CsrfConfigure {
 
   String get tokenCookie;
   set tokenCookie(String tokenCookie);
+
+  bool get cookieHttpOnly;
+  set cookieHttpOnly(bool cookieHttpOnly);
 }
 
 class _CsrfConfigure implements CsrfConfigure {
@@ -120,6 +124,7 @@ class _CsrfConfigure implements CsrfConfigure {
   int _tokenMaxAge;
   String _tokenHeader;
   String _tokenCookie;
+  bool _cookieHttpOnly;
 
   _CsrfConfigure();
 
@@ -152,6 +157,12 @@ class _CsrfConfigure implements CsrfConfigure {
 
   @override
   set tokenCookie(String tokenCookie) => _tokenCookie = tokenCookie;
+
+  @override
+  bool get cookieHttpOnly => _cookieHttpOnly;
+
+  @override
+  set cookieHttpOnly(bool cookieHttpOnly) => _cookieHttpOnly = cookieHttpOnly;
 }
 
 abstract class XssConfigure {

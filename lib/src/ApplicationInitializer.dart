@@ -168,6 +168,9 @@ class _ApplicationInitializer implements ApplicationInitializer {
         enabled: csrf.enabled,
         protectedMethods: csrf.protectedMethods,
         tokenMaxAge: csrf.tokenMaxAge,
+        tokenHeader: csrf.tokenHeader,
+        tokenCookie: csrf.tokenCookie,
+        cookieHttpOnly: csrf.cookieHttpOnly == true,
         cookieSecure: config.httpsConfigure.enabled
       ),
       UnSupportedContentTypeInterceptor.instance(),

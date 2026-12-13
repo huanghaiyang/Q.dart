@@ -1,0 +1,25 @@
+# 安全模块校验专用配置：CSRF + XSS 全开，令牌寿命 3 秒（毫秒单位）。
+server:
+  sessionTimeout: 30<int>
+  connectionTimeout: 30<int>
+  maxConcurrentConnections: 100<int>
+
+https:
+  enabled: false
+
+security:
+  csrf:
+    enabled: true
+    protectedMethods: POST,PUT,DELETE,PATCH<array<string>>
+    tokenMaxAge: 3000<int>
+    tokenHeader: X-CSRF-Token<string>
+    tokenCookie: csrf_token<string>
+    cookieHttpOnly: false<bool>
+  xss:
+    enabled: true
+    blockRequest: true
+  headers:
+    enabled: true<bool>
+    xssProtection: true<bool>
+    contentTypeOptions: true<bool>
+    frameOptions: true<bool>

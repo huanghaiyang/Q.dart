@@ -1,3 +1,19 @@
+## 1.1.1
+
+- 修复 CSRF 令牌过期返回 `500`：`CsrfTokenGenerator.validateAndExtractToken` 改为返回 `null`（原实现抛 `Exception('Token expired')`，被统一异常处理兜成 500），畸形/空令牌同样返回 `null`
+- 修复 `security.csrf.tokenMaxAge` 完全不生效：令牌载荷写入 `issuedAt`，按毫秒比对 `issuedAt + tokenMaxAge`；内嵌 `expiry` 已过同样判过期（取更严的一方）
+- 修复 CSRF Cookie 永远下发不出去：改在 `preHandle` 写入（`postHandle` 阶段响应已提交，`res.cookies.add` 抛 `HTTP headers are not mutable`）
+- CSRF Cookie 不再每次响应轮换，只在缺失或已过期时下发，避免多标签页/并发请求互相作废令牌
+- CSRF Cookie 的 `httpOnly` 改为配置项 `security.csrf.cookieHttpOnly`（默认 `false`，双提交方案需要 JS 读取），并按 `tokenMaxAge` 写 `Max-Age`
+- `security.csrf.tokenHeader` / `tokenCookie` 真正接线（此前拦截器忽略配置，用硬编码名）
+- CSRF 令牌比对改为恒定时间；`403` 统一返回 JSON 体
+- 修复 XSS 安全响应头全部失效：安全头从 `postHandle` 移到 `preHandle` 写入，不再触发 `HttpException: HTTP headers are not mutable`
+- 修复 XSS 拦截器在 `headers.forEach` 里 `close()` 后只 `return` 的问题，现正确中断后续处理并返回 `400` JSON
+- 修复 `RedisCache` 字符串往返类型漂移：`"123"` 这类「长得像 JSON」的字符串会被 `jsonDecode` 变成 `int`/`Map` 再 `as V` 抛 `CastError`，改为带类型标记的 JSON 封装
+- 修复 `RedisCache` 的 `ttl < 1s` 会发 `setex 0`（redis 直接报错），现向上取整到 1 秒；`ttl <= 0` 按删除处理
+- 新增 `CacheManagerImpl.requireRedis`：要求 Redis 时缺客户端在启动期报错，不再静默降级到内存缓存；补 `isRedisBacked`
+- 新增 `test/security_test.dart`（11 项）与 `test/security_verify.dart`（28 项端到端断言）、`test/example/security_resources` 配置
+
 ## 1.1.0
 
 - 新增请求体上限：`server.maxRequestBodySize`（默认 `10mb`，支持 `10485760` / `512kb` 写法），入口按 `Content-Length` 快速拒绝，流式读取按累计字节兜住 chunked，统一返回 `413` + `Connection: close`

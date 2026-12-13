@@ -5,6 +5,17 @@ import 'package:Q/src/interceptor/AbstractInterceptor.dart';
 import 'package:Q/src/security/xss/XssFilter.dart';
 
 /// XSS 防护拦截器
+///
+/// 责任有两块：
+/// 1. 检查 query 与请求头里的可疑脚本并（可选）拦截；
+/// 2. 写入安全响应头。
+///
+/// 安全头必须在响应提交前写（`preHandle`）。原实现放在 `postHandle`，
+/// 那时路由已经把响应写进 socket，`res.headers.set` 会抛
+/// `HttpException: HTTP headers are not mutable`，安全头一个都没生效。
+///
+/// 注意：请求体不在 `preHandle` 里检查——此时 body 还没被 resolver 读取，
+/// 强行在这里读会把流消费掉。请求体过滤交给业务侧或 `XssFilter` 手动调用。
 class XssInterceptor implements AbstractInterceptor {
   final bool enabled;
   final bool blockRequest;
@@ -52,15 +63,15 @@ class XssInterceptor implements AbstractInterceptor {
     ));
   }
 
+  /// 测试/重新初始化用：清空单例
+  static void reset() => _instance = null;
+
   @override
   Future<bool> preHandle(HttpRequest req, HttpResponse res, InterceptorContext interceptorContext) async {
-    if (!enabled) {
-      return true;
-    }
+    // 安全头先写：此时响应还没提交，可以安全修改
+    _applySecurityHeaders(res);
 
-    // 检查内容类型是否需要保护
-    ContentType contentType = req.headers.contentType;
-    if (contentType != null && !protectedContentTypes.contains(contentType.mimeType)) {
+    if (!enabled) {
       return true;
     }
 
@@ -70,45 +81,55 @@ class XssInterceptor implements AbstractInterceptor {
       String value = queryParams[key];
       if (value != null && XssFilter.containsXss(value)) {
         if (blockRequest) {
-          res.statusCode = HttpStatus.badRequest;
-          res.write('XSS attack detected in query parameter: $key');
-          await res.close();
+          await _reject(res, 'XSS attack detected in query parameter: $key');
           return false;
         }
       }
     }
 
     // 检查请求头
+    String hitHeader;
     req.headers.forEach((String headerName, List<String> headerValues) {
-      if (headerValues != null) {
-        for (String value in headerValues) {
-          if (value != null && XssFilter.containsXss(value)) {
-            if (blockRequest) {
-              res.statusCode = HttpStatus.badRequest;
-              res.write('XSS attack detected in header: $headerName');
-              res.close();
-              return;
-            }
-          }
+      if (hitHeader != null || headerValues == null) {
+        return;
+      }
+      for (String value in headerValues) {
+        if (value != null && XssFilter.containsXss(value)) {
+          hitHeader = headerName;
+          return;
         }
       }
     });
+    if (hitHeader != null && blockRequest) {
+      await _reject(res, 'XSS attack detected in header: $hitHeader');
+      return false;
+    }
 
     return true;
   }
 
   @override
   void postHandle(HttpRequest req, HttpResponse res, InterceptorContext interceptorContext) {
-    // 添加安全响应头
-    if (enabled && securityHeaders != null) {
-      try {
-        securityHeaders.forEach((key, value) {
-          res.headers.set(key, value);
-        });
-      } catch (e) {
-        // 忽略 HTTP 头不可变的错误
-        print('Error setting XSS headers: $e');
-      }
+    // 安全头已在 preHandle 写入；响应此时可能已提交，不能再改响应头
+  }
+
+  void _applySecurityHeaders(HttpResponse res) {
+    if (!enabled || securityHeaders == null) {
+      return;
     }
+    try {
+      securityHeaders.forEach((key, value) {
+        res.headers.set(key, value);
+      });
+    } catch (e) {
+      // 响应已提交时忽略，避免把正常请求打挂
+    }
+  }
+
+  Future<void> _reject(HttpResponse res, String message) async {
+    res.statusCode = HttpStatus.badRequest;
+    res.headers.contentType = ContentType.json;
+    res.write('{"status":400,"error":"Bad Request","message":"$message"}');
+    await res.close();
   }
 }

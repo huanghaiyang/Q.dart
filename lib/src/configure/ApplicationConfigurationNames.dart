@@ -54,6 +54,7 @@ final String SECURITY_CSRF_PROTECTED_METHODS = 'security.csrf.protectedMethods';
 final String SECURITY_CSRF_TOKEN_MAX_AGE = 'security.csrf.tokenMaxAge';
 final String SECURITY_CSRF_TOKEN_HEADER = 'security.csrf.tokenHeader';
 final String SECURITY_CSRF_TOKEN_COOKIE = 'security.csrf.tokenCookie';
+  final String SECURITY_CSRF_COOKIE_HTTP_ONLY = 'security.csrf.cookieHttpOnly';
 final String SECURITY_XSS_ENABLED = 'security.xss.enabled';
 final String SECURITY_XSS_BLOCK_REQUEST = 'security.xss.blockRequest';
 final String SECURITY_XSS_PROTECTED_CONTENT_TYPES = 'security.xss.protectedContentTypes';
