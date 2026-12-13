@@ -1,3 +1,12 @@
+## 1.1.3
+
+- 新增参数校验：`Validator` 链式规则 + `ValidationException`，框架统一映射 `400` + `errors` 字段明细（不再落 500）
+- 内置规则：`required` / `string` / `integer` / `number` / `boolean` / `minLength` / `maxLength` / `range` / `pattern` / `email` / `oneOf`
+- 同一字段链上只记录第一条错误，避免「不能为空」+「长度不足」这类重叠提示
+- `null` 跳过非 `required` 规则；数字字符串按整数/数字接受，适配表单与 query 场景
+- `Validator.errorsOrNull()` 支持业务自定义响应（例如 422）
+- 新增 `test/validator_test.dart`（14 项）、`test/validation_verify.dart`（14 项）与 `test/example/validation_resources`
+
 ## 1.1.2
 
 - 新增可观测性：`Application.enableObservability()` 注册 `GET /health` 与 `GET /metrics`（路径可改、指标可关闭）

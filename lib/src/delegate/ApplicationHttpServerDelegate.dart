@@ -31,6 +31,7 @@ import 'package:Q/src/listener/ApplicationListenerType.dart';
 import 'package:Q/src/observability/MetricsCollector.dart';
 import 'package:Q/src/request/RequestTimeout.dart';
 import 'package:Q/src/request/RouterStage.dart';
+import 'package:Q/src/validation/ValidationException.dart';
 
 abstract class ApplicationHttpServerDelegate extends ApplicationHttpServerAware with AbstractDelegate {
   factory ApplicationHttpServerDelegate(Application application) => _ApplicationHttpServerDelegate(application);
@@ -222,6 +223,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
         print('PayloadTooLargeException: $e');
         await this._writeErrorToResponse(res, HttpStatus.requestEntityTooLarge, 'Payload Too Large',
             headers: {'Connection': 'close'});
+      } on ValidationException catch (e, s) {
+        // 参数校验失败是客户端问题，必须是 400 并带字段级明细
+        await this._writeErrorToResponse(res, HttpStatus.badRequest, 'Bad Request',
+            details: {'errors': e.errors});
       } catch (e, s) {
         // 统一交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
         await ErrorHandler.instance().handle(req, res, e, s);
@@ -323,18 +328,18 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
 
   /// 直接把一个错误写进响应（用于框架层面的语义错误，例如 405 / 413 / 503）。
   Future<dynamic> _writeErrorResponse(Context context, int status, String message,
-      {Map<String, String> headers}) async {
+      {Map<String, String> headers, Map<String, dynamic> details}) async {
     HttpResponse res = context?.response?.res;
     if (res == null) return null;
     if (context.response.committed) return res;
-    await this._writeErrorToResponse(res, status, message, headers: headers);
+    await this._writeErrorToResponse(res, status, message, headers: headers, details: details);
     context.response.committed = true;
     return res;
   }
 
   /// 写入错误响应（不依赖上下文，供请求入口阶段使用）。
   Future<dynamic> _writeErrorToResponse(HttpResponse res, int status, String message,
-      {Map<String, String> headers}) async {
+      {Map<String, String> headers, Map<String, dynamic> details}) async {
     if (res == null) return null;
     try {
       res.statusCode = status;
@@ -344,7 +349,11 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
           res.headers.set(name, value);
         });
       }
-      res.write(jsonEncode({'status': status, 'error': message}));
+      Map<String, dynamic> payload = <String, dynamic>{'status': status, 'error': message};
+      if (details != null) {
+        payload.addAll(details);
+      }
+      res.write(jsonEncode(payload));
     } catch (e) {
       // 响应可能已写出头部，此时只能放弃
       print('Error writing $status response: $e');
@@ -404,6 +413,10 @@ class _ApplicationHttpServerDelegate implements ApplicationHttpServerDelegate {
       print('Stack trace: $s');
       // 处理超时异常
       await this._writeErrorResponse(context, HttpStatus.gatewayTimeout, 'Gateway Timeout');
+    } on ValidationException catch (e, s) {
+      // 参数校验失败：400 + 字段级明细（放在通用 catch 之前，避免被兜成 500）
+      await this._writeErrorResponse(context, HttpStatus.badRequest, 'Bad Request',
+          details: {'errors': e.errors});
     } catch (e, s) {
       // 交给全局异常处理器（默认 500 + JSON），保证请求一定拿到响应
       await ErrorHandler.instance().handle(req, context.response.res, e, s);
